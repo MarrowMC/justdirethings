@@ -1,0 +1,578 @@
+namespace justdirethings
+
+// Strictly bounded, fail-closed C2S and S2C binary protocol for Just Dire Things.
+// Server never trusts client-supplied item stacks, counts, FE, XP, or permissions.
+
+/// Maximum accepted C2S packet byte size.
+pub const MAX_C2S_BYTES: u64 = 256u64
+
+/// C2S packet tags.
+pub const C2S_CLOSE_SCREEN: u8 = 1u8
+/// Click a slot in the open machine/item screen (`zone`: 0=machine/item, 1=player, 2=filter, 3=saved).
+pub const C2S_SLOT_CLICK: u8 = 2u8
+/// Change a machine integer/toggle setting (`field_id: u8, value: i32`).
+pub const C2S_MACHINE_SET: u8 = 3u8
+/// Experience Holder transfer (`mode`: 0=+1L, 1=+10L, 2=+All, 3=-1L, 4=-10L, 5=-All).
+pub const C2S_XP_ACTION: u8 = 4u8
+/// Inventory Holder bulk transfer (`mode`: 0=send to holder, 1=pull to player, 2=swap, 3=save template, 4=clear template).
+pub const C2S_INV_HOLDER_ACTION: u8 = 5u8
+/// Paradox Machine snapshot/clear (`mode`: 0=snapshot, 1=clear, 2=trigger restore).
+pub const C2S_PARADOX_ACTION: u8 = 6u8
+/// Toggle held tool enabled (`V` keybind) or open Tool Settings GUI.
+pub const C2S_KEY_ACTION: u8 = 7u8
+/// Tool Settings GUI update (`slot: u16, ab: u8, op: u8, val: i32`).
+pub const C2S_TOOL_SET: u8 = 8u8
+/// Trigger a custom-keybound or left-click ability (`slot: u16, ab: u8`).
+pub const C2S_TRIGGER_ABILITY: u8 = 9u8
+/// Portal Gun left-click (primary portal) or clear (`mode`: 0=fire primary, 1=clear both).
+pub const C2S_PORTAL_ACTION: u8 = 10u8
+/// Portal Gun V2 favorite edit (`op`: 0=select, 1=add current, 2=remove, `idx: i32`, `name: str`).
+pub const C2S_PORTAL_FAV: u8 = 11u8
+/// Machine Settings Copier mask update (`mask: u8`).
+pub const C2S_COPIER_MASK: u8 = 12u8
+
+/// Machine setting field IDs for `C2S_MACHINE_SET`.
+pub const MF_RS_MODE: u8 = 0u8
+/// Tick speed.
+pub const MF_TICK_SPEED: u8 = 1u8
+/// Target direction.
+pub const MF_DIRECTION: u8 = 2u8
+/// Area radius X.
+pub const MF_AREA_RX: u8 = 3u8
+/// Area radius Y.
+pub const MF_AREA_RY: u8 = 4u8
+/// Area radius Z.
+pub const MF_AREA_RZ: u8 = 5u8
+/// Area offset X.
+pub const MF_AREA_OX: u8 = 6u8
+/// Area offset Y.
+pub const MF_AREA_OY: u8 = 7u8
+/// Area offset Z.
+pub const MF_AREA_OZ: u8 = 8u8
+/// Toggle render area.
+pub const MF_RENDER_AREA: u8 = 9u8
+/// Toggle filter allowlist.
+pub const MF_FILTER_ALLOW: u8 = 10u8
+/// Toggle filter compare NBT.
+pub const MF_FILTER_NBT: u8 = 11u8
+/// Dropper drop count.
+pub const MF_DROP_COUNT: u8 = 12u8
+/// Dropper pickup delay.
+pub const MF_PICKUP_DELAY: u8 = 13u8
+/// Sensor target mode.
+pub const MF_SENSE_TARGET: u8 = 14u8
+/// Sensor equality mode.
+pub const MF_SENSE_EQ: u8 = 15u8
+/// Sensor threshold amount.
+pub const MF_SENSE_AMOUNT: u8 = 16u8
+/// Sensor strong signal.
+pub const MF_SENSE_STRONG: u8 = 17u8
+/// Clicker click type.
+pub const MF_CLICK_TYPE: u8 = 18u8
+/// Clicker target mode.
+pub const MF_CLICK_TARGET: u8 = 19u8
+/// Clicker sneak toggle.
+pub const MF_CLICK_SNEAK: u8 = 20u8
+/// Clicker show fake player toggle.
+pub const MF_CLICK_SHOW_FP: u8 = 21u8
+/// Swapper swap blocks toggle.
+pub const MF_SWAP_BLOCKS: u8 = 22u8
+/// Swapper swap entities toggle.
+pub const MF_SWAP_ENTITIES: u8 = 23u8
+/// Experience Holder target level.
+pub const MF_XP_TARGET: u8 = 24u8
+/// Experience Holder collect orbs toggle.
+pub const MF_XP_COLLECT: u8 = 25u8
+/// Experience Holder owner-only toggle.
+pub const MF_XP_OWNER_ONLY: u8 = 26u8
+/// Show particles/beams toggle.
+pub const MF_SHOW_PARTICLES: u8 = 27u8
+/// Player Accessor face mapping (`val = (face << 8) | mode`).
+pub const MF_PA_SIDE: u8 = 28u8
+/// Inventory Holder flags.
+pub const MF_IH_FLAGS: u8 = 29u8
+/// Paradox Machine render preview toggle.
+pub const MF_PARADOX_RENDER: u8 = 30u8
+
+/// S2C packet tags.
+pub const S2C_OPEN_SCREEN: u8 = 1u8
+/// Close active JDT screen.
+pub const S2C_CLOSE_SCREEN: u8 = 2u8
+/// Sync carried cursor stack + open machine snapshot.
+pub const S2C_MACHINE_SYNC: u8 = 3u8
+/// Sync world 3D render overlays (areas, goo, portals, accels, beams, highlights, anomalies).
+pub const S2C_RENDER_SYNC: u8 = 4u8
+/// Sync carried cursor stack only (for item-backed screens).
+pub const S2C_CARRIED_SYNC: u8 = 5u8
+/// Trigger totem activation animation on client (`DEATHPROTECTION`).
+pub const S2C_ITEM_ACTIVATE: u8 = 6u8
+
+/// Decoded C2S message.
+pub enum C2sMsg {
+    /// Close active screen and refund carried stack.
+    CloseScreen
+    /// Slot click inside open screen.
+    SlotClick { zone: u8, slot: u16, button: u8, shift: bool }
+    /// Update a machine setting at `pos`.
+    MachineSet { pos: BlockCoord, field: u8, value: i32 }
+    /// Experience Holder transfer.
+    XpAction { pos: BlockCoord, mode: u8 }
+    /// Inventory Holder bulk action.
+    InvHolderAction { pos: BlockCoord, mode: u8 }
+    /// Paradox Machine action.
+    ParadoxAction { pos: BlockCoord, mode: u8 }
+    /// Keybind action (`0` = toggle held tool, `1` = open Tool Settings GUI, `2` = open Portal Gun V2 menu).
+    KeyAction { mode: u8 }
+    /// Tool settings update (`op`: 0=toggle master, 1=toggle ab, 2=set value, 3=set key).
+    ToolSet { slot: u16, ab: u8, op: u8, value: i32 }
+    /// Trigger an ability on `slot`.
+    TriggerAbility { slot: u16, ab: u8 }
+    /// Portal gun action (`0` = fire primary, `1` = clear portals).
+    PortalAction { mode: u8 }
+    /// Portal gun V2 favorite edit.
+    PortalFav { op: u8, idx: i32, name: str }
+    /// Machine Settings Copier mask.
+    CopierMask { mask: u8 }
+}
+
+/// Encodes a `C2sMsg` into bytes.
+pub fn encode_c2s(msg: C2sMsg) -> Vec<u8> {
+    let b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(32u64)
+    match msg {
+        .CloseScreen => { b.push_byte(C2S_CLOSE_SCREEN) },
+        .SlotClick { zone, slot, button, shift } => {
+            b.push_byte(C2S_SLOT_CLICK)
+            b.push_byte(zone)
+            b.push_u16_le(slot)
+            b.push_byte(button)
+            bw_bool(mut b, shift)
+        },
+        .MachineSet { pos, field, value } => {
+            b.push_byte(C2S_MACHINE_SET)
+            bw_coord(mut b, pos)
+            b.push_byte(field)
+            bw_i32(mut b, value)
+        },
+        .XpAction { pos, mode } => {
+            b.push_byte(C2S_XP_ACTION)
+            bw_coord(mut b, pos)
+            b.push_byte(mode)
+        },
+        .InvHolderAction { pos, mode } => {
+            b.push_byte(C2S_INV_HOLDER_ACTION)
+            bw_coord(mut b, pos)
+            b.push_byte(mode)
+        },
+        .ParadoxAction { pos, mode } => {
+            b.push_byte(C2S_PARADOX_ACTION)
+            bw_coord(mut b, pos)
+            b.push_byte(mode)
+        },
+        .KeyAction { mode } => {
+            b.push_byte(C2S_KEY_ACTION)
+            b.push_byte(mode)
+        },
+        .ToolSet { slot, ab, op, value } => {
+            b.push_byte(C2S_TOOL_SET)
+            b.push_u16_le(slot)
+            b.push_byte(ab)
+            b.push_byte(op)
+            bw_i32(mut b, value)
+        },
+        .TriggerAbility { slot, ab } => {
+            b.push_byte(C2S_TRIGGER_ABILITY)
+            b.push_u16_le(slot)
+            b.push_byte(ab)
+        },
+        .PortalAction { mode } => {
+            b.push_byte(C2S_PORTAL_ACTION)
+            b.push_byte(mode)
+        },
+        .PortalFav { op, idx, name } => {
+            b.push_byte(C2S_PORTAL_FAV)
+            b.push_byte(op)
+            bw_i32(mut b, idx)
+            bw_str(mut b, name, 32u64)
+        },
+        .CopierMask { mask } => {
+            b.push_byte(C2S_COPIER_MASK)
+            b.push_byte(mask & 0x3Fu8)
+        },
+    }
+    std.bytes.Bytes.into_vec(move b)
+}
+
+/// Decodes a `C2sMsg`, rejecting oversized, truncated, trailing-byte, or out-of-range payloads.
+pub fn decode_c2s(src: [u8]) -> Option<C2sMsg> {
+    if src.len() == 0u64 || src.len() > MAX_C2S_BYTES { return .None }
+    let r: ByteReader = ByteReader.new()
+    let tag: u8 = r.u8(src)
+    let out: Option<C2sMsg> = match tag {
+        1u8 => .Some(.CloseScreen),
+        2u8 => {
+            let zone: u8 = r.u8(src)
+            let slot: u16 = r.u16(src)
+            let button: u8 = r.u8(src)
+            let shift: bool = r.bool(src)
+            if zone > 3u8 || button > 1u8 || slot > 40u16 { .None }
+            else { .Some(.SlotClick { zone, slot, button, shift }) }
+        },
+        3u8 => {
+            let pos: BlockCoord = r.coord(src)
+            let field: u8 = r.u8(src)
+            let value: i32 = r.i32(src)
+            if field > MF_PARADOX_RENDER { .None }
+            else { .Some(.MachineSet { pos, field, value }) }
+        },
+        4u8 => {
+            let pos: BlockCoord = r.coord(src)
+            let mode: u8 = r.u8(src)
+            if mode > 5u8 { .None } else { .Some(.XpAction { pos, mode }) }
+        },
+        5u8 => {
+            let pos: BlockCoord = r.coord(src)
+            let mode: u8 = r.u8(src)
+            if mode > 4u8 { .None } else { .Some(.InvHolderAction { pos, mode }) }
+        },
+        6u8 => {
+            let pos: BlockCoord = r.coord(src)
+            let mode: u8 = r.u8(src)
+            if mode > 2u8 { .None } else { .Some(.ParadoxAction { pos, mode }) }
+        },
+        7u8 => {
+            let mode: u8 = r.u8(src)
+            if mode > 2u8 { .None } else { .Some(.KeyAction { mode }) }
+        },
+        8u8 => {
+            let slot: u16 = r.u16(src)
+            let ab: u8 = r.u8(src)
+            let op: u8 = r.u8(src)
+            let value: i32 = r.i32(src)
+            if slot > 40u16 || ab >= 49u8 || op > 3u8 { .None }
+            else { .Some(.ToolSet { slot, ab, op, value }) }
+        },
+        9u8 => {
+            let slot: u16 = r.u16(src)
+            let ab: u8 = r.u8(src)
+            if slot > 40u16 || ab >= 49u8 { .None }
+            else { .Some(.TriggerAbility { slot, ab }) }
+        },
+        10u8 => {
+            let mode: u8 = r.u8(src)
+            if mode > 1u8 { .None } else { .Some(.PortalAction { mode }) }
+        },
+        11u8 => {
+            let op: u8 = r.u8(src)
+            let idx: i32 = r.i32(src)
+            let name: str = r.str_bounded(src, 32u64)
+            if op > 2u8 || idx < -1i32 || idx > 11i32 { .None }
+            else { .Some(.PortalFav { op, idx, name: move name }) }
+        },
+        12u8 => {
+            let mask: u8 = r.u8(src)
+            if mask > 0x3Fu8 { .None } else { .Some(.CopierMask { mask }) }
+        },
+        _ => .None,
+    }
+    if r.bad || r.off != src.len() { return .None }
+    out
+}
+
+/// Encodes `S2C_OPEN_SCREEN`.
+pub fn encode_s2c_open(screen_id: u16, pos: BlockCoord, item_slot: u16) -> Vec<u8> {
+    let b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(24u64)
+    b.push_byte(S2C_OPEN_SCREEN)
+    b.push_u16_le(screen_id)
+    bw_coord(mut b, pos)
+    b.push_u16_le(item_slot)
+    std.bytes.Bytes.into_vec(move b)
+}
+
+/// Encodes `S2C_CLOSE_SCREEN`.
+pub fn encode_s2c_close() -> Vec<u8> {
+    let b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(1u64)
+    b.push_byte(S2C_CLOSE_SCREEN)
+    std.bytes.Bytes.into_vec(move b)
+}
+
+/// Encodes `S2C_CARRIED_SYNC`.
+pub fn encode_s2c_carried(carried: JdtStack) -> Vec<u8> {
+    let b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(17u64)
+    b.push_byte(S2C_CARRIED_SYNC)
+    bw_stack(mut b, carried)
+    std.bytes.Bytes.into_vec(move b)
+}
+
+/// Encodes `S2C_MACHINE_SYNC` (carried stack + full `MachineNode`).
+pub fn encode_s2c_machine(carried: JdtStack, m: MachineNode) -> Vec<u8> {
+    let b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(512u64)
+    b.push_byte(S2C_MACHINE_SYNC)
+    bw_stack(mut b, carried)
+    encode_machine(mut b, m)
+    std.bytes.Bytes.into_vec(move b)
+}
+
+/// Encodes `S2C_ITEM_ACTIVATE`.
+pub fn encode_s2c_activate(item_hash: u64, meta_id: u32) -> Vec<u8> {
+    let b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(13u64)
+    b.push_byte(S2C_ITEM_ACTIVATE)
+    b.push_u64_le(item_hash)
+    b.push_u32_le(meta_id)
+    std.bytes.Bytes.into_vec(move b)
+}
+
+/// Compact client-side render snapshot of one area-affecting machine.
+@derive(Copy, Eq)
+pub struct ClientAreaBox {
+    /// Machine origin.
+    pub pos: BlockCoord
+    /// Area bounds.
+    pub area: AreaData
+    /// Outline color `0xRRGGBBAA`.
+    pub rgba: u32
+}
+
+/// Compact client-side render snapshot of one active goo spread face.
+@derive(Copy, Eq)
+pub struct ClientGooFace {
+    /// Adjacent target block coordinate being converted.
+    pub target: BlockCoord
+    /// Goo tier `1..=4`.
+    pub tier: u8
+    /// Progress `0..=255`.
+    pub progress: u8
+}
+
+/// Client-synced 3D overlay snapshot (works identically in singleplayer and dedicated server).
+pub struct ClientRenderSnap {
+    /// Active area wireframes.
+    pub areas: Vec<ClientAreaBox>
+    /// Active goo conversion faces.
+    pub goo_faces: Vec<ClientGooFace>
+    /// Active portals.
+    pub portals: Vec<PortalNode>
+    /// Active time wand accelerators.
+    pub accels: Vec<TimeAccelNode>
+    /// Active energy transmitter beams.
+    pub beams: Vec<EnergyBeamFx>
+    /// Active scanner highlights.
+    pub highlights: Vec<ScanHighlight>
+    /// Active paradox anomalies.
+    pub anomalies: Vec<ParadoxAnomaly>
+}
+
+/// Creates an empty `ClientRenderSnap`.
+pub fn ClientRenderSnap.new() -> ClientRenderSnap {
+    ClientRenderSnap {
+        areas: Vec.new<ClientAreaBox>(),
+        goo_faces: Vec.new<ClientGooFace>(),
+        portals: Vec.new<PortalNode>(),
+        accels: Vec.new<TimeAccelNode>(),
+        beams: Vec.new<EnergyBeamFx>(),
+        highlights: Vec.new<ScanHighlight>(),
+        anomalies: Vec.new<ParadoxAnomaly>(),
+    }
+}
+
+/// Encodes `S2C_RENDER_SYNC` from `w` (bounded to keep packets small).
+pub fn encode_s2c_render(w: JdtWorld, now_tick: u64) -> Vec<u8> {
+    let b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(512u64)
+    b.push_byte(S2C_RENDER_SYNC)
+    // Areas (up to 64)
+    let areas: Vec<ClientAreaBox> = Vec.new<ClientAreaBox>()
+    let mi: u64 = 0u64
+    while mi < w.machines.len() && areas.len() < 64u64 {
+        if w.machines[mi].area.render_area && machine_spec(w.machines[mi].kind).has_area {
+            let col: u32 = match w.machines[mi].kind {
+                .EnergyTransmitter => 0xFF44_44E0u32,
+                .ItemCollector => 0x44CC_FFE0u32,
+                .ExperienceHolder => 0x44FF_44E0u32,
+                .ParadoxMachine => 0xAA44_FFE0u32,
+                _ => 0x55AA_FFE0u32,
+            }
+            areas.push(ClientAreaBox { pos: w.machines[mi].pos, area: w.machines[mi].area, rgba: col })
+        }
+        mi += 1u64
+    }
+    b.push_u16_le(areas.len().to_u16())
+    let ai_i: u64 = 0u64
+    while ai_i < areas.len() {
+        let a: ClientAreaBox = areas[ai_i]
+        bw_coord(mut b, a.pos)
+        bw_i32(mut b, a.area.rx)
+        bw_i32(mut b, a.area.ry)
+        bw_i32(mut b, a.area.rz)
+        bw_i32(mut b, a.area.ox)
+        bw_i32(mut b, a.area.oy)
+        bw_i32(mut b, a.area.oz)
+        b.push_u32_le(a.rgba)
+        ai_i += 1u64
+    }
+    // Goo active faces (up to 128)
+    let gfs: Vec<ClientGooFace> = Vec.new<ClientGooFace>()
+    let gi: u64 = 0u64
+    while gi < w.goos.len() && gfs.len() < 128u64 {
+        let g: GooNode = w.goos[gi]
+        let f: u8 = 0u8
+        while f < 6u8 && gfs.len() < 128u64 {
+            let c: i32 = g.counters[f.to_u64()]
+            let d: i32 = g.durations[f.to_u64()]
+            if c >= 0i32 && d > 0i32 {
+                let done: i64 = clamp_i32(d - c, 0i32, d).to_i64()
+                let prog: u8 = ((done * 255i64) / d.to_i64()).to_u8()
+                gfs.push(ClientGooFace { target: g.pos.offset(f), tier: g.tier, progress: prog })
+            }
+            f += 1u8
+        }
+        gi += 1u64
+    }
+    b.push_u16_le(gfs.len().to_u16())
+    let gfi: u64 = 0u64
+    while gfi < gfs.len() {
+        bw_coord(mut b, gfs[gfi].target)
+        b.push_byte(gfs[gfi].tier)
+        b.push_byte(gfs[gfi].progress)
+        gfi += 1u64
+    }
+    // Portals (up to 64)
+    let pn: u64 = if w.portals.len() > 64u64 { 64u64 } else { w.portals.len() }
+    b.push_u16_le(pn.to_u16())
+    let pi: u64 = 0u64
+    while pi < pn {
+        let p: PortalNode = w.portals[pi]
+        b.push_u64_le(p.gun_id)
+        bw_bool(mut b, p.is_primary)
+        bw_bool(mut b, p.is_advanced)
+        bw_coord(mut b, p.pos)
+        b.push_byte(p.facing)
+        pi += 1u64
+    }
+    // Accels (up to 64)
+    let tn: u64 = if w.accels.len() > 64u64 { 64u64 } else { w.accels.len() }
+    b.push_u16_le(tn.to_u16())
+    let ti: u64 = 0u64
+    while ti < tn {
+        bw_coord(mut b, w.accels[ti].pos)
+        b.push_byte(w.accels[ti].speed_exp)
+        b.push_u32_le(w.accels[ti].ticks_left)
+        ti += 1u64
+    }
+    // Beams (up to 64)
+    let bms: Vec<EnergyBeamFx> = Vec.new<EnergyBeamFx>()
+    let bi: u64 = 0u64
+    while bi < w.beams.len() && bms.len() < 64u64 {
+        if w.beams[bi].until_tick >= now_tick { bms.push(w.beams[bi]) }
+        bi += 1u64
+    }
+    b.push_u16_le(bms.len().to_u16())
+    let bmi: u64 = 0u64
+    while bmi < bms.len() {
+        bw_coord(mut b, bms[bmi].from)
+        bw_coord(mut b, bms[bmi].to)
+        bmi += 1u64
+    }
+    // Highlights (up to 128)
+    let hls: Vec<ScanHighlight> = Vec.new<ScanHighlight>()
+    let hi: u64 = 0u64
+    while hi < w.highlights.len() && hls.len() < 128u64 {
+        if w.highlights[hi].until_tick >= now_tick { hls.push(w.highlights[hi]) }
+        hi += 1u64
+    }
+    b.push_u16_le(hls.len().to_u16())
+    let hli: u64 = 0u64
+    while hli < hls.len() {
+        bw_coord(mut b, hls[hli].pos)
+        b.push_u32_le(hls[hli].rgba)
+        hli += 1u64
+    }
+    // Anomalies (up to 16)
+    let xn: u64 = if w.anomalies.len() > 16u64 { 16u64 } else { w.anomalies.len() }
+    b.push_u16_le(xn.to_u16())
+    let xi: u64 = 0u64
+    while xi < xn {
+        bw_coord(mut b, w.anomalies[xi].pos)
+        bw_i32(mut b, w.anomalies[xi].radius)
+        xi += 1u64
+    }
+    std.bytes.Bytes.into_vec(move b)
+}
+
+/// Decodes `S2C_RENDER_SYNC` payload (starting after the 1-byte tag).
+pub fn decode_s2c_render(mut r: ByteReader, src: [u8]) -> Option<ClientRenderSnap> {
+    let s: ClientRenderSnap = ClientRenderSnap.new()
+    let an: u16 = r.u16(src)
+    if an > 64u16 { return .None }
+    let i: u16 = 0u16
+    while i < an {
+        let pos: BlockCoord = r.coord(src)
+        let area: AreaData = AreaData {
+            rx: r.i32(src), ry: r.i32(src), rz: r.i32(src),
+            ox: r.i32(src), oy: r.i32(src), oz: r.i32(src),
+            render_area: true,
+        }
+        let rgba: u32 = r.u32(src)
+        s.areas.push(ClientAreaBox { pos, area: area.clamped(), rgba })
+        i += 1u16
+    }
+    let gn: u16 = r.u16(src)
+    if gn > 128u16 { return .None }
+    i = 0u16
+    while i < gn {
+        let target: BlockCoord = r.coord(src)
+        let tier: u8 = r.u8(src)
+        let progress: u8 = r.u8(src)
+        s.goo_faces.push(ClientGooFace { target, tier, progress })
+        i += 1u16
+    }
+    let pn: u16 = r.u16(src)
+    if pn > 64u16 { return .None }
+    i = 0u16
+    while i < pn {
+        let gun_id: u64 = r.u64(src)
+        let is_primary: bool = r.bool(src)
+        let is_advanced: bool = r.bool(src)
+        let pos: BlockCoord = r.coord(src)
+        let facing: u8 = r.u8(src)
+        if facing <= 5u8 { s.portals.push(PortalNode { gun_id, is_primary, is_advanced, pos, facing }) }
+        i += 1u16
+    }
+    let tn: u16 = r.u16(src)
+    if tn > 64u16 { return .None }
+    i = 0u16
+    while i < tn {
+        let pos: BlockCoord = r.coord(src)
+        let speed_exp: u8 = r.u8(src)
+        let ticks_left: u32 = r.u32(src)
+        s.accels.push(TimeAccelNode { pos, speed_exp, ticks_left })
+        i += 1u16
+    }
+    let bn: u16 = r.u16(src)
+    if bn > 64u16 { return .None }
+    i = 0u16
+    while i < bn {
+        let from: BlockCoord = r.coord(src)
+        let to: BlockCoord = r.coord(src)
+        s.beams.push(EnergyBeamFx { from, to, until_tick: 0u64 })
+        i += 1u16
+    }
+    let hn: u16 = r.u16(src)
+    if hn > 128u16 { return .None }
+    i = 0u16
+    while i < hn {
+        let pos: BlockCoord = r.coord(src)
+        let rgba: u32 = r.u32(src)
+        s.highlights.push(ScanHighlight { pos, rgba, until_tick: 0u64 })
+        i += 1u16
+    }
+    let xn: u16 = r.u16(src)
+    if xn > 16u16 { return .None }
+    i = 0u16
+    while i < xn {
+        let pos: BlockCoord = r.coord(src)
+        let radius: i32 = r.i32(src)
+        s.anomalies.push(ParadoxAnomaly { pos, radius, age: 0u32, shrinking: false })
+        i += 1u16
+    }
+    if r.bad { return .None }
+    .Some(move s)
+}

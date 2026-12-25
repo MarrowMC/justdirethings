@@ -1,0 +1,1035 @@
+namespace justdirethings
+
+// Server-side item, wand, gadget, bucket, and tool/armor ability execution:
+// - Pocket Generator tick (burns fuel/FuelCanister & charges powered items in inventory)
+// - Passive armor abilities (STEPHEIGHT, RUNSPEED, WALKSPEED, JUMPBOOST, SWIMSPEED,
+//   FLIGHT, ELYTRA, EXTINGUISH)
+// - Active abilities (AIRBURST, VOIDSHIFT, ECLIPSEGATE, LAWNMOWER, LEAFBREAKER,
+//   ORESCANNER, OREXRAY, MOBSCANNER, GLOWING, CAUTERIZEWOUNDS, INVULNERABILITY,
+//   GROUNDSTOMP, EARTHQUAKE, DEBUFFREMOVER, POLYMORPH_RANDOM)
+// - Mining abilities (OREMINER, TREEFELLER, SKYSWEEPER, HAMMER 3/5/7)
+// - Combat/death abilities (NEGATEFALLDAMAGE, LAVAIMMUNITY, INVULNERABILITY, DEATHPROTECTION)
+// - Gadgets: FerricoreWrench, MachineSettingsCopier, FluidCanister, TimeWand,
+//   PortalGun & PortalGunV2, TotemOfDeathRecall, JDT Hoes, 11 Fluid Buckets.
+
+/// `player_set_move` flag constants (matching `Mc264Adapter.java`).
+pub const MOVE_ALLOW_FLIGHT: u32 = 1u32 << 0u32
+/// `player_set_move` flag: set `flying = true`.
+pub const MOVE_FLYING: u32 = 1u32 << 1u32
+/// `player_set_move` flag: set velocity directly.
+pub const MOVE_SET_THRUST: u32 = 1u32 << 2u32
+/// `player_set_move` flag: clear fall distance.
+pub const MOVE_NO_FALL_DAMAGE: u32 = 1u32 << 3u32
+/// `player_set_move` flag: add velocity impulse.
+pub const MOVE_ADD_IMPULSE: u32 = 1u32 << 4u32
+/// `player_set_move` flag: explicitly overwrite `mayfly` and `flying`.
+pub const MOVE_UPDATE_FLIGHT: u32 = 1u32 << 5u32
+
+/// Computes a normalized look vector from Minecraft `(yaw_deg, pitch_deg)`.
+@budget(max_heap_allocs: 0)
+pub fn look_vec(yaw_deg: f32, pitch_deg: f32) -> marrow.Vec3d {
+    let rad: f64 = 0.017453292519943295f64
+    let y: f64 = yaw_deg.to_f64() * rad
+    let p: f64 = pitch_deg.to_f64() * rad
+    let cp: f64 = std.f64.cos(p)
+    marrow.Vec3d {
+        x: 0.0f64 - std.f64.sin(y) * cp,
+        y: 0.0f64 - std.f64.sin(p),
+        z: std.f64.cos(y) * cp,
+    }
+}
+
+/// Returns `(eye_pos, look_dir)` for `pid`.
+pub fn player_eye_ray(pid: u32) -> Option<(marrow.Vec3d, marrow.Vec3d)> needs { marrow.WorldRead } {
+    let .Some((pos, yaw, pitch)) = marrow.WorldRead.player_pose(pid) else { return .None }
+    let eh: f32 = marrow.WorldRead.player_eye_height(pid) ?? 1.62f32
+    let eye_y: f64 = if eh > 0.1f32 && eh < 4.0f32 { eh.to_f64() } else { 1.62f64 }
+    let eye: marrow.Vec3d = marrow.Vec3d { x: pos.x, y: pos.y + eye_y, z: pos.z }
+    .Some((eye, look_vec(yaw, pitch)))
+}
+
+/// Sends an actionbar message to `pid`.
+pub fn send_actionbar(pid: u32, msg: str) needs { marrow.WorldWrite } {
+    if pid != 0u32 {
+        let _ = marrow.WorldWrite.send_player_message(pid, marrow.MSG_KIND_ACTIONBAR, msg)
+    }
+}
+
+/// Checks if `st` can pay the FE cost of `ab` (Creative always passes).
+pub fn can_pay_ability(st: JdtStack, d: JdtItemData, ab: u8, creative: bool, cfg: JdtConfig) -> bool {
+    if creative { return true }
+    let cap: i32 = item_max_energy(st.item_hash, cfg)
+    if cap > 0i32 {
+        let (_dc, fc): (u32, i32) = ab_costs(ab)
+        return d.energy >= fc
+    }
+    true
+}
+
+/// Deducts the FE or durability cost of `ab` and saves `d` back to `slot`.
+pub fn pay_ability(pid: u32, slot: u16, st: JdtStack, mut d: JdtItemData, ab: u8, creative: bool, cfg: JdtConfig) -> bool needs { marrow.WorldWrite } {
+    if creative {
+        let _ = save_item_to_player_slot(pid, slot, st, d, cfg)
+        return true
+    }
+    let (dc, fc): (u32, i32) = ab_costs(ab)
+    let cap: i32 = item_max_energy(st.item_hash, cfg)
+    if cap > 0i32 {
+        if d.energy < fc { return false }
+        d.energy -= fc
+        return save_item_to_player_slot(pid, slot, st, d, cfg).is_some()
+    }
+    let _ = save_item_to_player_slot(pid, slot, st, d, cfg)
+    if dc > 0u32 {
+        let _ = marrow.WorldWrite.damage_player_item(pid, slot, dc)
+    }
+    true
+}
+
+/// Handles `ferricore_wrench` right-click on a block.
+pub fn use_wrench_on_block(
+    mut w: JdtWorld,
+    pid: u32,
+    slot: u16,
+    st: JdtStack,
+    pos: BlockCoord,
+    sneaking: bool,
+    cfg: JdtConfig,
+) -> bool needs { marrow.WorldRead, marrow.WorldWrite } {
+    let .Some(mi) = w.find_machine(pos) else { return false }
+    let kind: MachineKind = w.machines[mi].kind
+    // Link BlockSwapperT1/T2 when not sneaking.
+    if !sneaking && (kind == .BlockSwapperT1 || kind == .BlockSwapperT2) {
+        let d: JdtItemData = read_item_data_live(st.meta_id)
+        if !d.has_bound {
+            d.has_bound = true
+            d.bound_pos = pos
+            let _ = save_item_to_player_slot(pid, slot, st, d, cfg)
+            send_actionbar(pid, "Bound to [${pos.x}, ${pos.y}, ${pos.z}]")
+            play_world_sound(pos, "justdirethings:beep", 0.7f32, 1.2f32)
+            return true
+        }
+        let other: BlockCoord = d.bound_pos
+        if other != pos {
+            if w.find_machine(other) is .Some(oi) {
+                if w.machines[oi].kind == kind {
+                    w.machines[mi].has_link = true
+                    w.machines[mi].link_pos = other
+                    w.machines[oi].has_link = true
+                    w.machines[oi].link_pos = pos
+                    d.has_bound = false
+                    let _ = save_item_to_player_slot(pid, slot, st, d, cfg)
+                    send_actionbar(pid, "Linked swappers [${other.x}, ${other.y}, ${other.z}] <-> [${pos.x}, ${pos.y}, ${pos.z}]")
+                    play_world_sound(pos, "justdirethings:beep", 0.8f32, 1.5f32)
+                    return true
+                }
+            }
+        }
+        send_actionbar(pid, "Cannot link to that block")
+        return true
+    }
+    // Rotate 6-way facing JDT machine.
+    let sp: MachineSpec = machine_spec(kind)
+    if !sp.has_facing { return false }
+    let nf: u8 = dir_next_6(w.machines[mi].facing)
+    let path: str = machine_path(kind)
+    let dn: str = dir_name(nf)
+    let sname: str = if kind == .BlockBreakerT1 {
+        let ac: str = if w.machines[mi].active_state { "true" } else { "false" }
+        "justdirethings:${path}[active=${ac},facing=${dn}]"
+    } else {
+        "justdirethings:${path}[facing=${dn}]"
+    }
+    if set_block_by_name(pos, sname) {
+        w.machines[mi].facing = nf
+        play_world_sound(pos, "minecraft:block.copper.place", 0.6f32, 1.2f32)
+        send_actionbar(pid, "Facing: ${dn}")
+        return true
+    }
+    false
+}
+
+/// Handles `machinesettingscopier` right-click on a JDT machine (sneak = copy, normal = paste).
+pub fn use_copier_on_block(
+    mut w: JdtWorld,
+    pid: u32,
+    slot: u16,
+    st: JdtStack,
+    pos: BlockCoord,
+    sneaking: bool,
+    cfg: JdtConfig,
+) -> bool needs { marrow.WorldRead, marrow.WorldWrite } {
+    let .Some(mi) = w.find_machine(pos) else { return false }
+    let d: JdtItemData = read_item_data_live(st.meta_id)
+    if sneaking {
+        let c: CopiedSettings = d.copied
+        c.valid = true
+        c.src_kind = machine_to_u8(w.machines[mi].kind)
+        c.rs_mode = w.machines[mi].rs_mode
+        c.tick_speed = w.machines[mi].tick_speed
+        c.direction = w.machines[mi].direction
+        c.area = w.machines[mi].area
+        c.filter_allow = w.machines[mi].filter_allow
+        c.filter_nbt = w.machines[mi].filter_nbt
+        c.filters = w.machines[mi].filters
+        d.copied = c
+        let _ = save_item_to_player_slot(pid, slot, st, d, cfg)
+        send_actionbar(pid, "Copied machine settings")
+        play_world_sound(pos, "justdirethings:beep", 0.7f32, 1.3f32)
+        return true
+    }
+    if !d.copied.valid {
+        send_actionbar(pid, "No settings copied")
+        return true
+    }
+    let c: CopiedSettings = d.copied
+    if (c.mask & 1u8) != 0u8 {
+        w.machines[mi].area.rx = c.area.rx
+        w.machines[mi].area.ry = c.area.ry
+        w.machines[mi].area.rz = c.area.rz
+        w.machines[mi].area.render_area = c.area.render_area
+    }
+    if (c.mask & 2u8) != 0u8 {
+        w.machines[mi].area.ox = c.area.ox
+        w.machines[mi].area.oy = c.area.oy
+        w.machines[mi].area.oz = c.area.oz
+    }
+    if (c.mask & 4u8) != 0u8 {
+        w.machines[mi].filter_allow = c.filter_allow
+        w.machines[mi].filter_nbt = c.filter_nbt
+        w.machines[mi].filters = c.filters
+    }
+    if (c.mask & 8u8) != 0u8 { w.machines[mi].rs_mode = c.rs_mode }
+    if (c.mask & 16u8) != 0u8 { w.machines[mi].tick_speed = clamp_i32(c.tick_speed, cfg.min_machine_tick_speed, 1200i32) }
+    if (c.mask & 32u8) != 0u8 { w.machines[mi].direction = c.direction }
+    send_actionbar(pid, "Pasted machine settings")
+    play_world_sound(pos, "justdirethings:beep", 0.7f32, 1.0f32)
+    true
+}
+
+/// Handles placing any of the 11 JDT fluid buckets on right-click.
+pub fn use_jdt_bucket(pid: u32, slot: u16, st: JdtStack, fk: FluidKind, creative: bool) -> bool needs { marrow.WorldRead, marrow.WorldWrite } {
+    let .Some((eye, dir)) = player_eye_ray(pid) else { return false }
+    let dim: i32 = marrow.WorldRead.player_dim(pid)
+    let .Some(hit) = marrow.WorldRead.raycast_shapes(dim, eye, dir, 5.0f32, marrow.RAYCAST_OUTLINE) else { return false }
+    if hit.face > 5u8 { return false }
+    let hp: BlockCoord = BlockCoord.new(dim, hit.x, hit.y, hit.z)
+    let hfacts: marrow.BlockFacts = get_block_facts(hit.block_id)
+    let tp: BlockCoord = if (hfacts.flags & marrow.BLOCK_REPLACEABLE) != 0u32 { hp } else { hp.offset(hit.face) }
+    if !marrow.WorldRead.player_may_interact(pid, tp.dim, tp.x, tp.y, tp.z) { return false }
+    let cur: u32 = marrow.WorldRead.get_block(tp.dim, tp.x, tp.y, tp.z)
+    let cf: marrow.BlockFacts = get_block_facts(cur)
+    if !is_air_state(cur) && (cf.flags & marrow.BLOCK_REPLACEABLE) == 0u32 { return false }
+    if !place_fluid_source(tp, fk) { return false }
+    if !creative {
+        let empty_b: JdtStack = JdtStack { item_hash: full_hash("minecraft:bucket"), count: 1u32, meta_id: 0u32 }
+        let _ = marrow.WorldWrite.set_player_slot(pid, slot, stack_to_handle(empty_b))
+    }
+    let _ = st
+    true
+}
+
+/// Handles scooping a fluid source into a fluid-holding JDT item (`fluid_canister`, `time_wand`, `portalgun_v2`, `polymorphic_wand*`),
+/// or placing from `fluid_canister` when sneaking/not hitting a matching source.
+pub fn use_fluid_item(pid: u32, slot: u16, st: JdtStack, sneaking: bool, creative: bool, cfg: JdtConfig) -> bool needs { marrow.WorldRead, marrow.WorldWrite } {
+    let cap: i32 = item_max_fluid(st.item_hash, cfg)
+    if cap <= 0i32 { return false }
+    let .Some((eye, dir)) = player_eye_ray(pid) else { return false }
+    let dim: i32 = marrow.WorldRead.player_dim(pid)
+    let d: JdtItemData = read_item_data_live(st.meta_id)
+    let is_canister: bool = st.item_hash == jdt_hash("fluid_canister")
+    let only_fk: FluidKind = if st.item_hash == jdt_hash("time_wand") { .Time }
+        else if st.item_hash == jdt_hash("portalgun_v2") { .Portal }
+        else if st.item_hash == jdt_hash("polymorphic_wand") || st.item_hash == jdt_hash("polymorphic_wand_v2") { .Polymorphic }
+        else { .None }
+
+    // Try scooping a fluid source first (unless sneaking with a non-empty canister to place).
+    if !(is_canister && sneaking && d.fluid_mb >= 1000i32) {
+        if marrow.WorldRead.raycast_shapes(dim, eye, dir, 5.0f32, marrow.RAYCAST_OUTLINE | marrow.RAYCAST_HIT_FLUIDS | marrow.RAYCAST_FLUID_SOURCE_ONLY) is .Some(hit) {
+            let hp: BlockCoord = BlockCoord.new(dim, hit.x, hit.y, hit.z)
+            let fk: FluidKind = detect_fluid_source(hp)
+            if fk != .None && (only_fk == .None || fk == only_fk) && (d.fluid_mb == 0i32 || d.fluid_kind == fk) && cap - d.fluid_mb >= 1000i32 {
+                if marrow.WorldRead.player_may_interact(pid, hp.dim, hp.x, hp.y, hp.z) {
+                    marrow.WorldWrite.set_block(hp.dim, hp.x, hp.y, hp.z, 0u32)
+                    d.fluid_kind = fk
+                    d.fluid_mb += 1000i32
+                    let _ = save_item_to_player_slot(pid, slot, st, d, cfg)
+                    play_world_sound(hp, "minecraft:item.bucket.fill", 1.0f32, 1.0f32)
+                    let fnm: str = fluid_display_name(fk)
+                    send_actionbar(pid, "${fnm}: ${d.fluid_mb}/${cap} mB")
+                    return true
+                }
+            }
+        }
+    }
+    // Place from Fluid Canister.
+    if is_canister && d.fluid_kind != .None && d.fluid_mb >= 1000i32 {
+        if marrow.WorldRead.raycast_shapes(dim, eye, dir, 5.0f32, marrow.RAYCAST_OUTLINE) is .Some(hit) {
+            if hit.face <= 5u8 {
+                let tp: BlockCoord = BlockCoord.new(dim, hit.x, hit.y, hit.z).offset(hit.face)
+                if marrow.WorldRead.player_may_interact(pid, tp.dim, tp.x, tp.y, tp.z) && is_air_state(marrow.WorldRead.get_block(tp.dim, tp.x, tp.y, tp.z)) {
+                    if place_fluid_source(tp, d.fluid_kind) {
+                        if !creative {
+                            d.fluid_mb -= 1000i32
+                            if d.fluid_mb == 0i32 { d.fluid_kind = .None }
+                            let _ = save_item_to_player_slot(pid, slot, st, d, cfg)
+                        }
+                        return true
+                    }
+                }
+            }
+        }
+    }
+    false
+}
+
+/// Handles `time_wand` right-click on a block (accelerates JDT machines, goo, and budding time crystal).
+pub fn use_time_wand_on_block(
+    mut w: JdtWorld,
+    pid: u32,
+    slot: u16,
+    st: JdtStack,
+    pos: BlockCoord,
+    creative: bool,
+    cfg: JdtConfig,
+) -> bool needs { marrow.WorldRead, marrow.WorldWrite } {
+    let sid: u32 = marrow.WorldRead.get_block(pos.dim, pos.x, pos.y, pos.z)
+    let is_bud: bool = read_state_name(sid).starts_with("justdirethings:time_crystal_budding_block")
+    if w.find_goo(pos).is_none() && w.find_machine(pos).is_none() && !is_bud {
+        return false
+    }
+    let cur_exp: u8 = match w.find_accel(pos) {
+        .Some(i) => w.accels[i].speed_exp,
+        .None => 0u8,
+    }
+    let next_exp: u8 = cur_exp + 1u8
+    let next_mult: i32 = (1u32 << (if next_exp > 8u8 { 8u32 } else { next_exp.to_u32() })).to_i32()
+    if next_exp > 8u8 || next_mult > cfg.time_wand_max_mult {
+        send_actionbar(pid, "Max acceleration reached (${cfg.time_wand_max_mult}x)")
+        return true
+    }
+    let fe_cost: i32 = clamp_i64(cfg.time_wand_rf_cost.to_i64() * next_mult.to_i64(), 0i64, 0x7FFF_FFFFi64).to_i32()
+    let fl_cost: i32 = ((cfg.time_wand_fluid_cost_tenths.to_i64() * next_mult.to_i64() + 9i64) / 10i64).to_i32()
+    let d: JdtItemData = read_item_data_live(st.meta_id)
+    if !creative {
+        if d.energy < fe_cost || (fl_cost > 0i32 && (d.fluid_kind != .Time || d.fluid_mb < fl_cost)) {
+            send_actionbar(pid, "Need ${fe_cost} FE and ${fl_cost} mB Time Fluid")
+            return true
+        }
+        d.energy -= fe_cost
+        d.fluid_mb -= fl_cost
+        if d.fluid_mb <= 0i32 {
+            d.fluid_mb = 0i32
+            d.fluid_kind = .None
+        }
+        let _ = save_item_to_player_slot(pid, slot, st, d, cfg)
+    }
+    if w.find_accel(pos) is .Some(i) {
+        w.accels[i].speed_exp = next_exp
+        w.accels[i].ticks_left = TIME_WAND_DURATION_TICKS
+    } else {
+        w.accels.push(TimeAccelNode { pos, speed_exp: next_exp, ticks_left: TIME_WAND_DURATION_TICKS })
+    }
+    let pitch: f32 = 0.7f32 + next_exp.to_f32() * 0.14f32
+    play_world_sound(pos, "minecraft:block.note_block.harp", 0.9f32, pitch)
+    send_actionbar(pid, "Accelerated: ${next_mult}x")
+    true
+}
+
+/// Fires a primary (`is_primary=true`) or secondary portal from `portalgun` / `portalgun_v2`.
+pub fn fire_portal_gun(
+    mut w: JdtWorld,
+    pid: u32,
+    slot: u16,
+    st: JdtStack,
+    is_primary: bool,
+    creative: bool,
+    cfg: JdtConfig,
+) -> bool needs { marrow.WorldRead, marrow.WorldWrite } {
+    let is_v2: bool = st.item_hash == jdt_hash("portalgun_v2")
+    let cost: i32 = if is_v2 { cfg.portal_gun_v2_rf_cost } else { cfg.portal_gun_v1_rf_cost }
+    let d: JdtItemData = read_item_data_live(st.meta_id)
+    if !creative && d.energy < cost {
+        send_actionbar(pid, "Not enough FE (${cost} required)")
+        return false
+    }
+    let .Some((eye, dir)) = player_eye_ray(pid) else { return false }
+    let dim: i32 = marrow.WorldRead.player_dim(pid)
+    let .Some(hit) = marrow.WorldRead.raycast_shapes(dim, eye, dir, 64.0f32, marrow.RAYCAST_OUTLINE) else { return false }
+    if hit.face > 5u8 { return false }
+    let ppos: BlockCoord = BlockCoord.new(dim, hit.x, hit.y, hit.z).offset(hit.face)
+    if !is_air_state(marrow.WorldRead.get_block(ppos.dim, ppos.x, ppos.y, ppos.z)) { return false }
+    if d.gun_id == 0u64 {
+        d.gun_id = w.next_gun_id
+        w.next_gun_id += 1u64
+    }
+    if !creative { d.energy -= cost }
+    let _ = save_item_to_player_slot(pid, slot, st, d, cfg)
+    upsert_portal(mut w, PortalNode { gun_id: d.gun_id, is_primary, is_advanced: is_v2, pos: ppos, facing: hit.face })
+    // For V2 with a selected favorite, also link the secondary portal to that favorite.
+    if is_v2 && is_primary && d.selected_fav >= 0i32 && d.selected_fav.to_u64() < d.favorites.len() {
+        let fi: u64 = d.selected_fav.to_u64()
+        upsert_portal(mut w, PortalNode {
+            gun_id: d.gun_id,
+            is_primary: false,
+            is_advanced: true,
+            pos: d.favorites[fi].pos,
+            facing: d.favorites[fi].facing,
+        })
+    }
+    play_world_sound(ppos, "justdirethings:portal_gun_open", 0.9f32, if is_primary { 1.0f32 } else { 0.85f32 })
+    true
+}
+
+priv fn upsert_portal(mut w: JdtWorld, node: PortalNode) needs { marrow.WorldWrite } {
+    let i: u64 = 0u64
+    while i < w.portals.len() {
+        if w.portals[i].gun_id == node.gun_id && w.portals[i].is_primary == node.is_primary {
+            let (ocx, ocz): (i32, i32) = chunk_of(w.portals[i].pos)
+            let _ = marrow.WorldWrite.chunk_force(w.portals[i].pos.dim, ocx, ocz, false)
+            w.portals[i] = node
+            let (ncx, ncz): (i32, i32) = chunk_of(node.pos)
+            let _ = marrow.WorldWrite.chunk_force(node.pos.dim, ncx, ncz, true)
+            return
+        }
+        i += 1u64
+    }
+    let (ncx, ncz): (i32, i32) = chunk_of(node.pos)
+    let _ = marrow.WorldWrite.chunk_force(node.pos.dim, ncx, ncz, true)
+    w.portals.push(node)
+}
+
+/// Closes both portals owned by `gun_id` and releases their chunk-force tickets.
+pub fn clear_portals_for_gun(mut w: JdtWorld, gun_id: u64, sound_pos: BlockCoord) -> bool needs { marrow.WorldWrite } {
+    if gun_id == 0u64 { return false }
+    let removed: bool = false
+    let i: u64 = 0u64
+    while i < w.portals.len() {
+        if w.portals[i].gun_id == gun_id {
+            let p: PortalNode = w.portals[i]
+            let (cx, cz): (i32, i32) = chunk_of(p.pos)
+            let _ = marrow.WorldWrite.chunk_force(p.pos.dim, cx, cz, false)
+            let last: u64 = w.portals.len() - 1u64
+            if i != last { w.portals[i] = w.portals[last] }
+            let _ = try { w.portals.pop()? } catch { NotFound { .. } => p }
+            removed = true
+        } else {
+            i += 1u64
+        }
+    }
+    if removed {
+        play_world_sound(sound_pos, "justdirethings:portal_gun_close", 0.8f32, 1.0f32)
+    }
+    removed
+}
+
+/// Executes an active ability `ab` on `st` in `pid`'s `slot`.
+pub fn execute_active_ability(
+    mut w: JdtWorld,
+    pid: u32,
+    slot: u16,
+    st: JdtStack,
+    ab: u8,
+    creative: bool,
+    cfg: JdtConfig,
+    now_tick: u64,
+) -> bool needs { marrow.WorldRead, marrow.WorldWrite } {
+    let d: JdtItemData = read_item_data_live(st.meta_id)
+    if !d.can_use_ability(st.item_hash, ab, cfg) { return false }
+    if !can_pay_ability(st, d, ab, creative, cfg) { return false }
+    let (act_u, cd_u): (u64, u64) = d.ab_timers(ab)
+    if act_u > now_tick || cd_u > now_tick { return false }
+    let dim: i32 = marrow.WorldRead.player_dim(pid)
+    let ppos: marrow.Vec3d = marrow.WorldRead.player_pos(pid)
+    let pbc: BlockCoord = BlockCoord.new(dim, floor_i32(ppos.x), floor_i32(ppos.y), floor_i32(ppos.z))
+    let val: i32 = d.ab_value(st.item_hash, ab)
+    let params: AbilityParams = item_ability_params(st.item_hash, ab)
+
+    if ab == AB_AIRBURST {
+        let .Some((_eye, dir)) = player_eye_ray(pid) else { return false }
+        let strength: f32 = 0.6f32 + val.to_f32() * 0.35f32
+        let _ = marrow.WorldWrite.player_set_move(
+            pid, MOVE_SET_THRUST | MOVE_NO_FALL_DAMAGE, 0.0f32, 0.0f32, 0.0f32,
+            dir.x.to_f32() * strength, dir.y.to_f32() * strength, dir.z.to_f32() * strength,
+        )
+        play_world_sound(pbc, "minecraft:entity.breeze.wind_burst", 0.7f32, 1.1f32)
+        return pay_ability(pid, slot, st, mut d, ab, creative, cfg)
+    }
+
+    if ab == AB_VOIDSHIFT {
+        let .Some((eye, dir)) = player_eye_ray(pid) else { return false }
+        let .Some((_pp, yaw, pitch)) = marrow.WorldRead.player_pose(pid) else { return false }
+        let dist: f32 = clamp_i32(val, 1i32, 60i32).to_f32()
+        let dst: marrow.Vec3d = match marrow.WorldRead.raycast_shapes(dim, eye, dir, dist, marrow.RAYCAST_OUTLINE) {
+            .Some(hit) => {
+                let bp: BlockCoord = if hit.face <= 5u8 { BlockCoord.new(dim, hit.x, hit.y, hit.z).offset(hit.face) } else { BlockCoord.new(dim, hit.x, hit.y, hit.z) }
+                marrow.Vec3d { x: bp.x.to_f64() + 0.5f64, y: bp.y.to_f64(), z: bp.z.to_f64() + 0.5f64 }
+            },
+            .None => marrow.Vec3d { x: eye.x + dir.x * dist.to_f64(), y: eye.y + dir.y * dist.to_f64() - 1.0f64, z: eye.z + dir.z * dist.to_f64() },
+        }
+        if marrow.WorldWrite.player_teleport(pid, dim, dst, yaw, pitch) {
+            let _ = marrow.WorldWrite.player_set_move(pid, MOVE_NO_FALL_DAMAGE, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32)
+            play_world_sound(BlockCoord.new(dim, floor_i32(dst.x), floor_i32(dst.y), floor_i32(dst.z)), "minecraft:entity.enderman.teleport", 0.8f32, 1.0f32)
+            return pay_ability(pid, slot, st, mut d, ab, creative, cfg)
+        }
+        return false
+    }
+
+    if ab == AB_ECLIPSEGATE {
+        let .Some((eye, dir)) = player_eye_ray(pid) else { return false }
+        let .Some(hit) = marrow.WorldRead.raycast_shapes(dim, eye, dir, 6.0f32, marrow.RAYCAST_OUTLINE) else { return false }
+        if hit.face > 5u8 { return false }
+        let .Some(gate_sid) = marrow.WorldRead.block_state_id("justdirethings:eclipsegateblock") else { return false }
+        let step_dir: u8 = dir_opposite(hit.face)
+        let depth: i32 = clamp_i32(val, 1i32, 20i32)
+        let placed: u32 = 0u32
+        let cur: BlockCoord = BlockCoord.new(dim, hit.x, hit.y, hit.z)
+        let k: i32 = 0i32
+        while k < depth {
+            let dy: i32 = 0i32
+            while dy <= 1i32 {
+                let tp: BlockCoord = BlockCoord.new(dim, cur.x, cur.y - dy, cur.z)
+                let sid: u32 = marrow.WorldRead.get_block(tp.dim, tp.x, tp.y, tp.z)
+                if !is_air_state(sid) && !has_host_block_entity(tp) && w.find_machine(tp).is_none() && w.find_goo(tp).is_none() {
+                    let f: marrow.BlockFacts = get_block_facts(sid)
+                    let nm: str = read_state_name(sid)
+                    if f.hardness >= 0.0f32 && (f.flags & marrow.BLOCK_FLUID_ANY) == 0u32 && !is_protected_state_name(nm) {
+                        marrow.WorldWrite.set_block(tp.dim, tp.x, tp.y, tp.z, gate_sid)
+                        w.gates.push(EclipseGateNode { pos: tp, life: 0u16, source_state: move nm })
+                        placed += 1u32
+                    }
+                }
+                dy += 1i32
+            }
+            cur = cur.offset(step_dir)
+            k += 1i32
+        }
+        if placed > 0u32 {
+            play_world_sound(pbc, "minecraft:block.end_portal_frame.fill", 0.9f32, 0.8f32)
+            return pay_ability(pid, slot, st, mut d, ab, creative, cfg)
+        }
+        return false
+    }
+
+    if ab == AB_LAWNMOWER {
+        let cleared: u32 = 0u32
+        let dy: i32 = -1i32
+        while dy <= 2i32 {
+            let dx: i32 = -5i32
+            while dx <= 5i32 {
+                let dz: i32 = -5i32
+                while dz <= 5i32 {
+                    let tp: BlockCoord = BlockCoord.new(dim, pbc.x + dx, pbc.y + dy, pbc.z + dz)
+                    let sid: u32 = marrow.WorldRead.get_block(tp.dim, tp.x, tp.y, tp.z)
+                    if !is_air_state(sid) && is_lawnmower_state_name(read_state_name(sid)) {
+                        let _ = marrow.WorldWrite.drop_block_loot(tp.dim, tp.x, tp.y, tp.z, sid, pid, slot, 0u64, 0u32, 0u32)
+                        marrow.WorldWrite.set_block(tp.dim, tp.x, tp.y, tp.z, 0u32)
+                        cleared += 1u32
+                    }
+                    dz += 1i32
+                }
+                dx += 1i32
+            }
+            dy += 1i32
+        }
+        if cleared > 0u32 {
+            return pay_ability(pid, slot, st, mut d, ab, creative, cfg)
+        }
+        return false
+    }
+
+    if ab == AB_LEAFBREAKER {
+        let .Some((eye, dir)) = player_eye_ray(pid) else { return false }
+        let .Some(hit) = marrow.WorldRead.raycast_shapes(dim, eye, dir, 6.0f32, marrow.RAYCAST_OUTLINE) else { return false }
+        let cleared: u32 = 0u32
+        let dy: i32 = -3i32
+        while dy <= 3i32 {
+            let dx: i32 = -3i32
+            while dx <= 3i32 {
+                let dz: i32 = -3i32
+                while dz <= 3i32 {
+                    let tp: BlockCoord = BlockCoord.new(dim, hit.x + dx, hit.y + dy, hit.z + dz)
+                    let sid: u32 = marrow.WorldRead.get_block(tp.dim, tp.x, tp.y, tp.z)
+                    if !is_air_state(sid) && read_state_name(sid).contains("_leaves") {
+                        let _ = marrow.WorldWrite.drop_block_loot(tp.dim, tp.x, tp.y, tp.z, sid, pid, slot, 0u64, 0u32, 0u32)
+                        marrow.WorldWrite.set_block(tp.dim, tp.x, tp.y, tp.z, 0u32)
+                        cleared += 1u32
+                    }
+                    dz += 1i32
+                }
+                dx += 1i32
+            }
+            dy += 1i32
+        }
+        if cleared > 0u32 { return pay_ability(pid, slot, st, mut d, ab, creative, cfg) }
+        return false
+    }
+
+    if ab == AB_ORESCANNER || ab == AB_OREXRAY {
+        let rad: i32 = if ab == AB_OREXRAY { 10i32 } else { 8i32 }
+        let found: u32 = 0u32
+        let dy: i32 = 0i32 - rad
+        while dy <= rad && w.highlights.len() < 128u64 {
+            let dx: i32 = 0i32 - rad
+            while dx <= rad && w.highlights.len() < 128u64 {
+                let dz: i32 = 0i32 - rad
+                while dz <= rad && w.highlights.len() < 128u64 {
+                    let tp: BlockCoord = BlockCoord.new(dim, pbc.x + dx, pbc.y + dy, pbc.z + dz)
+                    let sid: u32 = marrow.WorldRead.get_block(tp.dim, tp.x, tp.y, tp.z)
+                    if !is_air_state(sid) && is_ore_state_name(read_state_name(sid)) {
+                        let col: u32 = if ab == AB_OREXRAY { 0x00FF_CCFFu32 } else { 0x55FF_55FFu32 }
+                        w.highlights.push(ScanHighlight { pos: tp, rgba: col, until_tick: now_tick + 200u64 })
+                        found += 1u32
+                    }
+                    dz += 1i32
+                }
+                dx += 1i32
+            }
+            dy += 1i32
+        }
+        send_actionbar(pid, "Found ${found} ore blocks")
+        play_world_sound(pbc, "justdirethings:beep", 0.7f32, 1.4f32)
+        return pay_ability(pid, slot, st, mut d, ab, creative, cfg)
+    }
+
+    if ab == AB_MOBSCANNER || ab == AB_GLOWING {
+        let rad: f64 = 20.0f64
+        let eids: [ai.EntityId; 64] = [ai.ENTITY_NULL; 64]
+        let n: u32 = marrow.WorldRead.entity_query_box(
+            dim,
+            marrow.Vec3d { x: ppos.x - rad, y: ppos.y - rad, z: ppos.z - rad },
+            marrow.Vec3d { x: ppos.x + rad, y: ppos.y + rad, z: ppos.z + rad },
+            mut eids,
+        )
+        let lim: u64 = if n > 64u32 { 64u64 } else { n.to_u64() }
+        let glow_h: u64 = full_hash("minecraft:glowing")
+        let item_ty: u64 = full_hash("minecraft:item")
+        let i: u64 = 0u64
+        let cnt: u32 = 0u32
+        while i < lim {
+            let eid: ai.EntityId = eids[i]
+            if (eid.bits & 0xFFFF_FFFFu64).to_u32() != pid {
+                if marrow.WorldRead.entity_get(eid) is .Some(info) {
+                    if info.type_hash != item_ty {
+                        if ab == AB_GLOWING {
+                            let _ = marrow.WorldWrite.player_effect(eid.bits, glow_h, 400i32, 0u8, false, false)
+                        } else if w.highlights.len() < 128u64 {
+                            w.highlights.push(ScanHighlight {
+                                pos: BlockCoord.new(dim, floor_i32(info.pos.x), floor_i32(info.pos.y), floor_i32(info.pos.z)),
+                                rgba: 0xFF55_55FFu32,
+                                until_tick: now_tick + 160u64,
+                            })
+                        }
+                        cnt += 1u32
+                    }
+                }
+            }
+            i += 1u64
+        }
+        send_actionbar(pid, "Scanned ${cnt} entities")
+        return pay_ability(pid, slot, st, mut d, ab, creative, cfg)
+    }
+
+    if ab == AB_CAUTERIZEWOUNDS {
+        let _ = marrow.WorldWrite.player_heal(pid, 6.0f32)
+        d.set_ab_timers(st.item_hash, ab, 0u64, now_tick + params.cooldown_ticks.to_u64())
+        play_world_sound(pbc, "minecraft:block.fire.extinguish", 0.8f32, 1.0f32)
+        return pay_ability(pid, slot, st, mut d, ab, creative, cfg)
+    }
+
+    if ab == AB_INVULNERABILITY {
+        d.set_ab_timers(st.item_hash, ab, now_tick + params.active_ticks.to_u64(), now_tick + (params.active_ticks + params.cooldown_ticks).to_u64())
+        play_world_sound(pbc, "minecraft:block.beacon.activate", 0.8f32, 1.3f32)
+        return pay_ability(pid, slot, st, mut d, ab, creative, cfg)
+    }
+
+    if ab == AB_GROUNDSTOMP || ab == AB_EARTHQUAKE {
+        let rad: f64 = if ab == AB_EARTHQUAKE { 8.0f64 } else { 3.0f64 + val.to_f64() }
+        let eids: [ai.EntityId; 64] = [ai.ENTITY_NULL; 64]
+        let n: u32 = marrow.WorldRead.entity_query_box(
+            dim,
+            marrow.Vec3d { x: ppos.x - rad, y: ppos.y - 2.0f64, z: ppos.z - rad },
+            marrow.Vec3d { x: ppos.x + rad, y: ppos.y + 4.0f64, z: ppos.z + rad },
+            mut eids,
+        )
+        let lim: u64 = if n > 64u32 { 64u64 } else { n.to_u64() }
+        let slow_h: u64 = full_hash("minecraft:slowness")
+        let dmg_h: u64 = full_hash("minecraft:generic")
+        let i: u64 = 0u64
+        while i < lim {
+            let eid: ai.EntityId = eids[i]
+            if (eid.bits & 0xFFFF_FFFFu64).to_u32() != pid {
+                if marrow.WorldRead.entity_get(eid) is .Some(info) {
+                    if info.type_hash != full_hash("minecraft:item") {
+                        let _ = marrow.WorldWrite.entity_knockback(eid, 1.2f32, ppos.x - info.pos.x, ppos.z - info.pos.z)
+                        if ab == AB_EARTHQUAKE {
+                            let _ = marrow.WorldWrite.player_effect(eid.bits, slow_h, 200i32, 3u8, false, true)
+                            let _ = marrow.WorldWrite.apply_damage(eid, dmg_h, 4.0f32, ai.EntityId { bits: pid.to_u64() })
+                        } else {
+                            let _ = marrow.WorldWrite.apply_damage(eid, dmg_h, val.to_f32() * 2.0f32, ai.EntityId { bits: pid.to_u64() })
+                        }
+                    }
+                }
+            }
+            i += 1u64
+        }
+        d.set_ab_timers(st.item_hash, ab, 0u64, now_tick + params.cooldown_ticks.to_u64())
+        play_world_sound(pbc, "minecraft:entity.generic.explode", 0.5f32, 0.8f32)
+        return pay_ability(pid, slot, st, mut d, ab, creative, cfg)
+    }
+
+    if ab == AB_DEBUFFREMOVER {
+        // Wired to `player_effect(..., 0, ...)`; vanilla-applied removal fix is tracked in GAP-ART-04.
+        let bad: [str; 10] = [
+            "minecraft:poison", "minecraft:wither", "minecraft:slowness", "minecraft:mining_fatigue",
+            "minecraft:weakness", "minecraft:blindness", "minecraft:nausea", "minecraft:hunger",
+            "minecraft:darkness", "minecraft:levitation",
+        ]
+        let i: u64 = 0u64
+        while i < 10u64 {
+            let _ = marrow.WorldWrite.player_effect(pid.to_u64(), full_hash(bad[i]), 0i32, 0u8, false, false)
+            i += 1u64
+        }
+        d.set_ab_timers(st.item_hash, ab, 0u64, now_tick + params.cooldown_ticks.to_u64())
+        play_world_sound(pbc, "minecraft:entity.zombie_villager.cure", 0.6f32, 1.4f32)
+        return pay_ability(pid, slot, st, mut d, ab, creative, cfg)
+    }
+
+    false
+}
+
+/// Executes `PolymorphicWand` (T1/T2) random polymorph on a right-clicked mob.
+pub fn use_polymorph_random(
+    mut w: JdtWorld,
+    pid: u32,
+    slot: u16,
+    st: JdtStack,
+    target: ai.EntityId,
+    creative: bool,
+    cfg: JdtConfig,
+) -> bool needs { marrow.WorldRead, marrow.WorldWrite } {
+    let d: JdtItemData = read_item_data_live(st.meta_id)
+    if !d.can_use_ability(st.item_hash, AB_POLYMORPH_RANDOM, cfg) { return false }
+    let fl_cost: i32 = cfg.poly_wand_fluid_cost
+    if !creative && (d.fluid_kind != .Polymorphic || d.fluid_mb < fl_cost) {
+        send_actionbar(pid, "Need ${fl_cost} mB Polymorphic Fluid")
+        return false
+    }
+    let .Some(info) = marrow.WorldRead.entity_get(target) else { return false }
+    let peaceful: bool = is_polymorph_peaceful_builtin(info.type_hash)
+    if !peaceful && !is_polymorph_hostile_builtin(info.type_hash) {
+        send_actionbar(pid, "Invalid polymorph target")
+        return false
+    }
+    let new_id: str = polymorph_pick_mob(peaceful, rng_next(mut w.rng))
+    let spawned: ai.EntityId = marrow.WorldWrite.spawn_entity_nbt(info.dim, info.pos, full_hash(new_id), "{}")
+    if spawned.bits == 0u64 { return false }
+    if !marrow.WorldWrite.entity_despawn(target) {
+        let _ = marrow.WorldWrite.entity_despawn(spawned)
+        return false
+    }
+    if !creative {
+        d.fluid_mb -= fl_cost
+        if d.fluid_mb <= 0i32 {
+            d.fluid_mb = 0i32
+            d.fluid_kind = .None
+        }
+    }
+    play_world_sound(BlockCoord.new(info.dim, floor_i32(info.pos.x), floor_i32(info.pos.y), floor_i32(info.pos.z)), "minecraft:entity.illusioner.cast_spell", 0.9f32, 1.2f32)
+    pay_ability(pid, slot, st, mut d, AB_POLYMORPH_RANDOM, creative, cfg)
+}
+
+/// Runs multi-block mining abilities (`HAMMER`, `OREMINER`, `TREEFELLER`, `SKYSWEEPER`) after `origin` breaks.
+pub fn handle_tool_block_break(
+    pid: u32,
+    origin: BlockCoord,
+    face: u8,
+    broken_state_id: u32,
+    creative: bool,
+    cfg: JdtConfig,
+) needs { marrow.WorldRead, marrow.WorldWrite } {
+    let sel: u32 = marrow.WorldRead.player_selected_slot(pid.to_u64())
+    if sel > 8u32 { return }
+    let slot: u16 = sel.to_u16()
+    let st: JdtStack = stack_from_handle(marrow.WorldRead.player_slot_get(pid, slot))
+    let tier: u8 = item_tier(st.item_hash)
+    if tier == 0u8 { return }
+    let d: JdtItemData = read_item_data_live(st.meta_id)
+    // Deduct base FE on powered tools.
+    if !creative && item_max_energy(st.item_hash, cfg) > 0i32 && d.energy >= FE_COST_BLOCK_BREAK {
+        d.energy -= FE_COST_BLOCK_BREAK
+        let _ = save_item_to_player_slot(pid, slot, st, d, cfg)
+    }
+    let broken_nm: str = read_state_name(broken_state_id)
+    let broken_base: str = state_base_id(broken_nm)
+    let max_b: u64 = cfg.max_break_for_tier(tier).to_u64()
+    let targets: Vec<BlockCoord> = Vec.new<BlockCoord>()
+
+    if d.can_use_ability(st.item_hash, AB_HAMMER, cfg) {
+        let size: i32 = d.ab_value(st.item_hash, AB_HAMMER)
+        let r: i32 = size / 2i32
+        let a: i32 = 0i32 - r
+        while a <= r && targets.len() < max_b {
+            let b: i32 = 0i32 - r
+            while b <= r && targets.len() < max_b {
+                if a != 0i32 || b != 0i32 {
+                    let tp: BlockCoord = if face == DIR_UP || face == DIR_DOWN {
+                        BlockCoord.new(origin.dim, origin.x + a, origin.y, origin.z + b)
+                    } else if face == DIR_NORTH || face == DIR_SOUTH {
+                        BlockCoord.new(origin.dim, origin.x + a, origin.y + b, origin.z)
+                    } else {
+                        BlockCoord.new(origin.dim, origin.x, origin.y + b, origin.z + a)
+                    }
+                    targets.push(tp)
+                }
+                b += 1i32
+            }
+            a += 1i32
+        }
+    } else if d.can_use_ability(st.item_hash, AB_SKYSWEEPER, cfg) && is_skysweeper_state_name(broken_base) {
+        let dy: i32 = 1i32
+        while dy.to_u64() <= max_b && dy <= 64i32 {
+            let tp: BlockCoord = BlockCoord.new(origin.dim, origin.x, origin.y + dy, origin.z)
+            let sid: u32 = marrow.WorldRead.get_block(tp.dim, tp.x, tp.y, tp.z)
+            if state_base_id(read_state_name(sid)) != broken_base { break }
+            targets.push(tp)
+            dy += 1i32
+        }
+    } else if (d.can_use_ability(st.item_hash, AB_OREMINER, cfg) && is_ore_state_name(broken_base))
+        || (d.can_use_ability(st.item_hash, AB_TREEFELLER, cfg) && broken_base.ends_with("_log")) {
+        // BFS connected identical blocks.
+        let q: Vec<BlockCoord> = Vec.new<BlockCoord>()
+        q.push(origin)
+        let qi: u64 = 0u64
+        while qi < q.len() && targets.len() < max_b {
+            let cur: BlockCoord = q[qi]
+            qi += 1u64
+            let dx: i32 = -1i32
+            while dx <= 1i32 && targets.len() < max_b {
+                let dy: i32 = -1i32
+                while dy <= 1i32 && targets.len() < max_b {
+                    let dz: i32 = -1i32
+                    while dz <= 1i32 && targets.len() < max_b {
+                        if dx != 0i32 || dy != 0i32 || dz != 0i32 {
+                            let np: BlockCoord = BlockCoord.new(origin.dim, cur.x + dx, cur.y + dy, cur.z + dz)
+                            if np != origin && !targets.contains(np) {
+                                let sid: u32 = marrow.WorldRead.get_block(np.dim, np.x, np.y, np.z)
+                                if !is_air_state(sid) && state_base_id(read_state_name(sid)) == broken_base {
+                                    targets.push(np)
+                                    q.push(np)
+                                }
+                            }
+                        }
+                        dz += 1i32
+                    }
+                    dy += 1i32
+                }
+                dx += 1i32
+            }
+        }
+    }
+
+    let is_powered: bool = item_max_energy(st.item_hash, cfg) > 0i32
+    let ti: u64 = 0u64
+    let extra_broken: u32 = 0u32
+    while ti < targets.len() {
+        let tp: BlockCoord = targets[ti]
+        ti += 1u64
+        if !creative && is_powered && d.energy < FE_COST_BLOCK_BREAK { break }
+        let sid: u32 = marrow.WorldRead.get_block(tp.dim, tp.x, tp.y, tp.z)
+        if is_air_state(sid) || has_host_block_entity(tp) { continue }
+        let f: marrow.BlockFacts = get_block_facts(sid)
+        if f.hardness < 0.0f32 || (f.flags & marrow.BLOCK_FLUID_ANY) != 0u32 { continue }
+        if is_protected_state_name(read_state_name(sid)) { continue }
+        if !marrow.WorldRead.player_may_interact(pid, tp.dim, tp.x, tp.y, tp.z) { continue }
+        if !creative {
+            let _ = marrow.WorldWrite.drop_block_loot(tp.dim, tp.x, tp.y, tp.z, sid, pid, slot, 0u64, 0u32, 0u32)
+            if is_powered { d.energy -= FE_COST_BLOCK_BREAK }
+        }
+        marrow.WorldWrite.set_block(tp.dim, tp.x, tp.y, tp.z, 0u32)
+        extra_broken += 1u32
+    }
+    if extra_broken > 0u32 && !creative {
+        if is_powered {
+            let _ = save_item_to_player_slot(pid, slot, st, d, cfg)
+        } else {
+            let _ = marrow.WorldWrite.damage_player_item(pid, slot, extra_broken)
+        }
+    }
+}
+
+/// Ticks `PocketGenerator` and passive armor abilities for one online player.
+pub fn tick_player_gear(pid: u32, cfg: JdtConfig, now_tick: u64, mut had_flight: bool) needs { marrow.WorldRead, marrow.WorldWrite } {
+    // 1. Pocket Generator (burn fuel + charge powered JDT items in player inventory).
+    let pg_h: u64 = jdt_hash("pocket_generator")
+    let sl: u16 = 0u16
+    while sl <= 40u16 {
+        let st: JdtStack = stack_from_handle(marrow.WorldRead.player_slot_get(pid, sl))
+        if st.item_hash == pg_h && st.count == 1u32 {
+            let d: JdtItemData = read_item_data_live(st.meta_id)
+            let changed: bool = false
+            if d.enabled && d.energy < cfg.pocket_gen_max_fe {
+                if d.pg_burn_left <= 0i32 && !d.pg_fuel.is_empty() {
+                    if d.pg_fuel.item_hash == jdt_hash("fuel_canister") && d.pg_fuel.count == 1u32 {
+                        let fd: JdtItemData = read_item_data_live(d.pg_fuel.meta_id)
+                        let (bt, fm): (i32, i32) = fuel_canister_consume(mut fd, cfg.fuel_canister_min_ticks)
+                        if bt > 0i32 {
+                            if intern_item_data_live(d.pg_fuel.item_hash, d.pg_fuel.meta_id, fd, cfg) is .Some(nmid) {
+                                d.pg_fuel.meta_id = nmid
+                                let mult: i32 = clamp_i32(cfg.pocket_gen_burn_mult * fm, 1i32, 16000i32)
+                                let dur: i32 = if bt / mult < 1i32 { 1i32 } else { bt / mult }
+                                d.pg_burn_left = dur
+                                d.pg_burn_max = dur
+                                d.pg_burn_mult = fm
+                                changed = true
+                            }
+                        }
+                    } else {
+                        let (bt, fm, rem_h): (i32, i32, u64) = fuel_info(d.pg_fuel.item_hash)
+                        if bt > 0i32 && (rem_h == 0u64 || d.pg_fuel.count == 1u32) {
+                            if rem_h != 0u64 {
+                                d.pg_fuel = JdtStack { item_hash: rem_h, count: 1u32, meta_id: 0u32 }
+                            } else if d.pg_fuel.count <= 1u32 {
+                                d.pg_fuel = JdtStack.empty()
+                            } else {
+                                d.pg_fuel.count -= 1u32
+                            }
+                            let mult: i32 = clamp_i32(cfg.pocket_gen_burn_mult * fm, 1i32, 16000i32)
+                            let dur: i32 = if bt / mult < 1i32 { 1i32 } else { bt / mult }
+                            d.pg_burn_left = dur
+                            d.pg_burn_max = dur
+                            d.pg_burn_mult = fm
+                            changed = true
+                        }
+                    }
+                }
+                if d.pg_burn_left > 0i32 {
+                    let prod: i64 = cfg.pocket_gen_fe_per_fuel_tick.to_i64() * cfg.pocket_gen_burn_mult.to_i64() * d.pg_burn_mult.to_i64()
+                    d.energy = clamp_i64(d.energy.to_i64() + prod, 0i64, cfg.pocket_gen_max_fe.to_i64()).to_i32()
+                    d.pg_burn_left -= 1i32
+                    if d.pg_burn_left == 0i32 { d.pg_burn_max = 0i32 }
+                    changed = true
+                }
+            }
+            if d.enabled && d.energy > 0i32 && (now_tick % 5u64) == 0u64 {
+                let ts: u16 = 0u16
+                let budget: i32 = cfg.pocket_gen_fe_per_tick * 5i32
+                while ts <= 40u16 && d.energy > 0i32 {
+                    if ts != sl {
+                        let tst: JdtStack = stack_from_handle(marrow.WorldRead.player_slot_get(pid, ts))
+                        if tst.item_hash != pg_h && tst.count == 1u32 {
+                            let icap: i32 = item_max_energy(tst.item_hash, cfg)
+                            if icap > 0i32 {
+                                let td: JdtItemData = read_item_data_live(tst.meta_id)
+                                if td.energy < icap {
+                                    let room: i32 = icap - td.energy
+                                    let av: i32 = if d.energy < budget { d.energy } else { budget }
+                                    let put: i32 = if av < room { av } else { room }
+                                    if put > 0i32 {
+                                        td.energy += put
+                                        if save_item_to_player_slot(pid, ts, tst, td, cfg).is_some() {
+                                            d.energy -= put
+                                            changed = true
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    ts += 1u16
+                }
+            }
+            if changed {
+                let _ = save_item_to_player_slot(pid, sl, st, d, cfg)
+            }
+            break
+        }
+        sl += 1u16
+    }
+
+    // 2. Passive armor abilities (every 10 ticks to stay lightweight).
+    if (now_tick % 10u64) != 0u64 { return }
+    let eid: ai.EntityId = ai.EntityId { bits: pid.to_u64() }
+    let boots: JdtStack = stack_from_handle(marrow.WorldRead.player_slot_get(pid, SLOT_BOOTS))
+    let legs: JdtStack = stack_from_handle(marrow.WorldRead.player_slot_get(pid, SLOT_LEGGINGS))
+    let chest: JdtStack = stack_from_handle(marrow.WorldRead.player_slot_get(pid, SLOT_CHESTPLATE))
+
+    // Step height & jump boost on boots.
+    let step_attr: u64 = full_hash("minecraft:step_height")
+    let jump_attr: u64 = full_hash("minecraft:jump_strength")
+    if item_tier(boots.item_hash) > 0u8 {
+        let bd: JdtItemData = read_item_data_live(boots.meta_id)
+        if bd.can_use_ability(boots.item_hash, AB_STEPHEIGHT, cfg) {
+            let _ = marrow.WorldWrite.entity_attr_modifier_set(eid, step_attr, "justdirethings:stepheight", 1.0f64, marrow.ATTR_OP_ADD_VALUE, false)
+        } else {
+            let _ = marrow.WorldWrite.entity_attr_modifier_remove(eid, step_attr, "justdirethings:stepheight")
+        }
+        if bd.can_use_ability(boots.item_hash, AB_JUMPBOOST, cfg) {
+            let jv: f64 = bd.ab_value(boots.item_hash, AB_JUMPBOOST).to_f64() * 0.12f64
+            let _ = marrow.WorldWrite.entity_attr_modifier_set(eid, jump_attr, "justdirethings:jumpboost", jv, marrow.ATTR_OP_ADD_VALUE, false)
+        } else {
+            let _ = marrow.WorldWrite.entity_attr_modifier_remove(eid, jump_attr, "justdirethings:jumpboost")
+        }
+    } else {
+        let _ = marrow.WorldWrite.entity_attr_modifier_remove(eid, step_attr, "justdirethings:stepheight")
+        let _ = marrow.WorldWrite.entity_attr_modifier_remove(eid, jump_attr, "justdirethings:jumpboost")
+    }
+
+    // Walk/run speed on leggings.
+    let spd_attr: u64 = full_hash("minecraft:movement_speed")
+    if item_tier(legs.item_hash) > 0u8 {
+        let ld: JdtItemData = read_item_data_live(legs.meta_id)
+        let bonus: f64 = 0.0f64
+        if ld.can_use_ability(legs.item_hash, AB_WALKSPEED, cfg) {
+            bonus += ld.ab_value(legs.item_hash, AB_WALKSPEED).to_f64() * 0.15f64
+        }
+        if ld.can_use_ability(legs.item_hash, AB_RUNSPEED, cfg) {
+            bonus += ld.ab_value(legs.item_hash, AB_RUNSPEED).to_f64() * 0.15f64
+        }
+        if bonus > 0.0f64 {
+            let _ = marrow.WorldWrite.entity_attr_modifier_set(eid, spd_attr, "justdirethings:speed", bonus, marrow.ATTR_OP_ADD_MULTIPLIED_BASE, false)
+        } else {
+            let _ = marrow.WorldWrite.entity_attr_modifier_remove(eid, spd_attr, "justdirethings:speed")
+        }
+    } else {
+        let _ = marrow.WorldWrite.entity_attr_modifier_remove(eid, spd_attr, "justdirethings:speed")
+    }
+
+    // Elytra, Flight, Extinguish on chestplate.
+    let want_glide: bool = false
+    let want_flight: bool = false
+    if item_tier(chest.item_hash) > 0u8 {
+        let cd: JdtItemData = read_item_data_live(chest.meta_id)
+        if cd.can_use_ability(chest.item_hash, AB_ELYTRA, cfg) && can_pay_ability(chest, cd, AB_ELYTRA, false, cfg) {
+            want_glide = true
+        }
+        if cd.can_use_ability(chest.item_hash, AB_FLIGHT, cfg) && can_pay_ability(chest, cd, AB_FLIGHT, false, cfg) {
+            want_flight = true
+        }
+        if cd.can_use_ability(chest.item_hash, AB_EXTINGUISH, cfg) {
+            let (_au, cu): (u64, u64) = cd.ab_timers(AB_EXTINGUISH)
+            if cu <= now_tick {
+                if marrow.WorldRead.entity_get(eid) is .Some(info) {
+                    if (info.flags & (1u32 << 6u32)) != 0u32 {
+                        let _ = marrow.WorldWrite.player_clear_fire(pid)
+                        let p: AbilityParams = item_ability_params(chest.item_hash, AB_EXTINGUISH)
+                        cd.set_ab_timers(chest.item_hash, AB_EXTINGUISH, 0u64, now_tick + p.cooldown_ticks.to_u64())
+                        let _ = pay_ability(pid, SLOT_CHESTPLATE, chest, mut cd, AB_EXTINGUISH, false, cfg)
+                    }
+                }
+            }
+        }
+    }
+    if want_glide {
+        let _ = marrow.WorldWrite.entity_set_traits(eid, marrow.TRAIT_CAN_GLIDE, 0u32, 0i16, 0i16)
+    } else {
+        let _ = marrow.WorldWrite.entity_set_traits(eid, 0u32, marrow.TRAIT_CAN_GLIDE, 0i16, 0i16)
+    }
+    if want_flight && !had_flight {
+        let _ = marrow.WorldWrite.player_set_move(pid, MOVE_ALLOW_FLIGHT, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32)
+        had_flight = true
+    } else if !want_flight && had_flight {
+        let _ = marrow.WorldWrite.player_set_move(pid, MOVE_UPDATE_FLIGHT, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32)
+        had_flight = false
+    }
+}

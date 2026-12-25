@@ -1,0 +1,31 @@
+{
+  "variants": {
+    "facing=down": {
+      "model": "justdirethings:block/experienceholder"
+    },
+    "facing=east": {
+      "model": "justdirethings:block/experienceholder",
+      "x": 270,
+      "y": 90
+    },
+    "facing=north": {
+      "model": "justdirethings:block/experienceholder",
+      "x": 270,
+      "y": 0
+    },
+    "facing=south": {
+      "model": "justdirethings:block/experienceholder",
+      "x": 270,
+      "y": 180
+    },
+    "facing=west": {
+      "model": "justdirethings:block/experienceholder",
+      "x": 270,
+      "y": 270
+    },
+    "facing=up": {
+      "model": "justdirethings:block/experienceholder",
+      "x": 180
+    }
+  }
+}

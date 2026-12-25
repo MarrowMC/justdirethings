@@ -1,0 +1,616 @@
+namespace justdirethings
+
+// Unwrapped canonical `MCP1` component codec for all stateful JDT items:
+// tools, bows, armor, wands, canisters, pocket generator, wrench, copier,
+// portal guns, and totem of death recall.
+
+/// Wire magic for `justdirethings:data` (`"JDTD"` LE).
+priv const ID_MAGIC: u32 = 0x4454_444Au32
+/// Wire version for `justdirethings:data`.
+priv const ID_VERSION: u8 = 1u8
+
+/// One saved destination in `portalgun_v2`.
+pub struct PortalFavorite {
+    /// Display name (up to 32 UTF-8 bytes).
+    pub name: str
+    /// Target block coordinate.
+    pub pos: BlockCoord
+    /// Outward facing (`0..=5`).
+    pub facing: u8
+}
+
+/// One per-ability value/binding/cooldown entry (sparse, stored only when non-default).
+@derive(Copy, Eq)
+pub struct AbilityEntry {
+    /// Ability index `0..=48`.
+    pub ab: u8
+    /// Slider or cycle value.
+    pub value: i32
+    /// Custom GLFW key code (`0` = unbound, `1` = left-click, `2` = right-click).
+    pub key_code: u16
+    /// Custom setting byte (particles/render/target).
+    pub custom: u8
+    /// Active effect expiry server tick (`0` = inactive).
+    pub active_until: u64
+    /// Cooldown expiry server tick (`0` = ready).
+    pub cd_until: u64
+}
+
+/// Copied machine settings stored on `machinesettingscopier`.
+@derive(Copy, Eq)
+pub struct CopiedSettings {
+    /// Whether any machine has been copied.
+    pub valid: bool
+    /// Copy-mask flags (`1`=area, `2`=offset, `4`=filter, `8`=redstone, `16`=tick_speed, `32`=direction).
+    pub mask: u8
+    /// Source machine kind ordinal.
+    pub src_kind: u8
+    /// Copied redstone mode.
+    pub rs_mode: RedstoneMode
+    /// Copied tick speed.
+    pub tick_speed: i32
+    /// Copied direction.
+    pub direction: u8
+    /// Copied area.
+    pub area: AreaData
+    /// Copied filter allowlist.
+    pub filter_allow: bool
+    /// Copied filter NBT flag.
+    pub filter_nbt: bool
+    /// Copied 9 ghost filter slots.
+    pub filters: [JdtStack; 9]
+}
+
+/// Default empty `CopiedSettings` (all 6 copy categories enabled).
+@budget(max_heap_allocs: 0)
+pub fn CopiedSettings.default() -> CopiedSettings {
+    CopiedSettings {
+        valid: false,
+        mask: 0x3Fu8,
+        src_kind: 0u8,
+        rs_mode: .Ignore,
+        tick_speed: 20i32,
+        direction: DIR_NORTH,
+        area: AreaData.default_for(DIR_NORTH, 0i32),
+        filter_allow: false,
+        filter_nbt: false,
+        filters: [JdtStack.empty(); 9],
+    }
+}
+
+/// All item-stored state for any JDT item.
+pub struct JdtItemData {
+    /// Master toggle (`ToggleableItem`, defaults to `true`).
+    pub enabled: bool
+    /// Stored FE energy.
+    pub energy: i32
+    /// Installed `upgrade_*` ability bitmask (`0..=48`).
+    pub installed_ab: u64
+    /// Enabled ability bitmask (`0..=48`; innate abilities start enabled).
+    pub enabled_ab: u64
+    /// Sparse per-ability settings and cooldowns.
+    pub ab_entries: Vec<AbilityEntry>
+    /// Whether `bound_pos` is set (wrench, totem of death recall, drop teleport).
+    pub has_bound: bool
+    /// Bound block coordinate.
+    pub bound_pos: BlockCoord
+    /// Bound face (`0..=5`).
+    pub bound_face: u8
+    /// Stored fluid kind (`fluid_canister`, `time_wand`, `portalgun_v2`, `polymorphic_wand*`).
+    pub fluid_kind: FluidKind
+    /// Stored fluid amount in mB.
+    pub fluid_mb: i32
+    /// `fuel_canister` stored burn ticks.
+    pub fuel_ticks: i32
+    /// `fuel_canister` weighted burn-speed multiplier in hundredths (`100` = `1.0x`).
+    pub fuel_mult_c: i32
+    /// `potion_canister` stored amount in mB (`0..=1000`).
+    pub potion_mb: i32
+    /// `potion_canister` tint RGB (`0x00RRGGBB`).
+    pub potion_rgb: u32
+    /// `potion_canister` source potion item `meta_id`.
+    pub potion_meta: u32
+    /// `pocket_generator` fuel slot.
+    pub pg_fuel: JdtStack
+    /// `pocket_generator` remaining burn ticks.
+    pub pg_burn_left: i32
+    /// `pocket_generator` max burn ticks.
+    pub pg_burn_max: i32
+    /// `pocket_generator` active fuel multiplier.
+    pub pg_burn_mult: i32
+    /// `portalgun` / `portalgun_v2` unique gun ID (`0` = unassigned).
+    pub gun_id: u64
+    /// `portalgun_v2` selected favorite index (`-1` = none).
+    pub selected_fav: i32
+    /// `portalgun_v2` saved favorites (up to `MAX_PORTAL_FAVORITES`).
+    pub favorites: Vec<PortalFavorite>
+    /// `machinesettingscopier` payload.
+    pub copied: CopiedSettings
+}
+
+/// Returns default `JdtItemData`.
+pub fn JdtItemData.default() -> JdtItemData {
+    JdtItemData {
+        enabled: true,
+        energy: 0i32,
+        installed_ab: 0u64,
+        enabled_ab: ab_innate_mask(),
+        ab_entries: Vec.new<AbilityEntry>(),
+        has_bound: false,
+        bound_pos: BlockCoord.new(0i32, 0i32, 0i32, 0i32),
+        bound_face: DIR_UP,
+        fluid_kind: .None,
+        fluid_mb: 0i32,
+        fuel_ticks: 0i32,
+        fuel_mult_c: 100i32,
+        potion_mb: 0i32,
+        potion_rgb: 0x0038_5DC6u32,
+        potion_meta: 0u32,
+        pg_fuel: JdtStack.empty(),
+        pg_burn_left: 0i32,
+        pg_burn_max: 0i32,
+        pg_burn_mult: 1i32,
+        gun_id: 0u64,
+        selected_fav: -1i32,
+        favorites: Vec.new<PortalFavorite>(),
+        copied: CopiedSettings.default(),
+    }
+}
+
+/// Returns `true` if `d` holds `ab` (either innate on `item_hash` or installed upgrade).
+pub fn JdtItemData.has_ability(d: JdtItemData, item_hash: u64, ab: u8) -> bool {
+    let bit: u64 = ab_bit(ab)
+    if (item_supported_abilities(item_hash) & bit) == 0u64 { return false }
+    !ab_requires_upgrade(ab) || (d.installed_ab & bit) != 0u64
+}
+
+/// Returns `true` if `d` can use `ab` (master enabled, config enabled, owned, toggled on).
+pub fn JdtItemData.can_use_ability(d: JdtItemData, item_hash: u64, ab: u8, cfg: JdtConfig) -> bool {
+    d.enabled && cfg.ability_enabled(ab) && d.has_ability(item_hash, ab) && (d.enabled_ab & ab_bit(ab)) != 0u64
+}
+
+/// Returns the configured slider/cycle value for `ab` (or its default).
+pub fn JdtItemData.ab_value(d: JdtItemData, item_hash: u64, ab: u8) -> i32 {
+    let p: AbilityParams = item_ability_params(item_hash, ab)
+    let i: u64 = 0u64
+    while i < d.ab_entries.len() {
+        if d.ab_entries[i].ab == ab {
+            return clamp_i32(d.ab_entries[i].value, p.min_val, p.max_val)
+        }
+        i += 1u64
+    }
+    p.default_val
+}
+
+/// Returns the custom key binding code for `ab` (`0` = unbound).
+@budget(max_heap_allocs: 0)
+pub fn JdtItemData.ab_key(d: JdtItemData, ab: u8) -> u16 {
+    let i: u64 = 0u64
+    while i < d.ab_entries.len() {
+        if d.ab_entries[i].ab == ab { return d.ab_entries[i].key_code }
+        i += 1u64
+    }
+    0u16
+}
+
+/// Returns `(active_until, cd_until)` for `ab`.
+@budget(max_heap_allocs: 0)
+pub fn JdtItemData.ab_timers(d: JdtItemData, ab: u8) -> (u64, u64) {
+    let i: u64 = 0u64
+    while i < d.ab_entries.len() {
+        if d.ab_entries[i].ab == ab {
+            return (d.ab_entries[i].active_until, d.ab_entries[i].cd_until)
+        }
+        i += 1u64
+    }
+    (0u64, 0u64)
+}
+
+priv fn ensure_ab_entry(mut d: JdtItemData, item_hash: u64, ab: u8) -> u64 {
+    let i: u64 = 0u64
+    while i < d.ab_entries.len() {
+        if d.ab_entries[i].ab == ab { return i }
+        i += 1u64
+    }
+    let p: AbilityParams = item_ability_params(item_hash, ab)
+    d.ab_entries.push(AbilityEntry {
+        ab,
+        value: p.default_val,
+        key_code: 0u16,
+        custom: 0u8,
+        active_until: 0u64,
+        cd_until: 0u64,
+    })
+    d.ab_entries.len() - 1u64
+}
+
+/// Sets the clamped slider/cycle value for `ab`.
+pub fn JdtItemData.set_ab_value(mut d: JdtItemData, item_hash: u64, ab: u8, val: i32) {
+    if ab >= 49u8 { return }
+    let p: AbilityParams = item_ability_params(item_hash, ab)
+    let idx: u64 = ensure_ab_entry(mut d, item_hash, ab)
+    d.ab_entries[idx].value = clamp_i32(val, p.min_val, p.max_val)
+}
+
+/// Sets the custom key binding code for `ab`.
+pub fn JdtItemData.set_ab_key(mut d: JdtItemData, item_hash: u64, ab: u8, key_code: u16) {
+    if ab >= 49u8 { return }
+    let idx: u64 = ensure_ab_entry(mut d, item_hash, ab)
+    d.ab_entries[idx].key_code = key_code
+}
+
+/// Sets active and cooldown expiry ticks for `ab`.
+pub fn JdtItemData.set_ab_timers(mut d: JdtItemData, item_hash: u64, ab: u8, active_until: u64, cd_until: u64) {
+    if ab >= 49u8 { return }
+    let idx: u64 = ensure_ab_entry(mut d, item_hash, ab)
+    d.ab_entries[idx].active_until = active_until
+    d.ab_entries[idx].cd_until = cd_until
+}
+
+/// Adds `add_ticks` with integer `mult` (`1..=16`) into a Fuel Canister, returning accepted ticks.
+/// Computes exact weighted-average multiplier matching upstream `FuelCanister.java`.
+@budget(max_heap_allocs: 0)
+pub fn fuel_canister_add(mut d: JdtItemData, add_ticks: i32, mult: i32, max_fuel: i32) -> i32 {
+    if add_ticks <= 0i32 || max_fuel <= 0i32 { return 0i32 }
+    let cur: i64 = clamp_i32(d.fuel_ticks, 0i32, max_fuel).to_i64()
+    let space: i64 = max_fuel.to_i64() - cur
+    if space <= 0i64 { return 0i32 }
+    let take: i64 = if add_ticks.to_i64() > space { space } else { add_ticks.to_i64() }
+    let total: i64 = cur + take
+    let cur_mc: i64 = clamp_i32(d.fuel_mult_c, 100i32, 1600i32).to_i64()
+    let add_mc: i64 = clamp_i32(mult, 1i32, 16i32).to_i64() * 100i64
+    let new_mc: i64 = if total > 0i64 { (cur * cur_mc + take * add_mc) / total } else { 100i64 }
+    d.fuel_ticks = total.to_i32()
+    d.fuel_mult_c = clamp_i64(new_mc, 100i64, 1600i64).to_i32()
+    take.to_i32()
+}
+
+/// Consumes up to `min_ticks` from a Fuel Canister, returning `(consumed_ticks, speed_mult)`.
+@budget(max_heap_allocs: 0)
+pub fn fuel_canister_consume(mut d: JdtItemData, min_ticks: i32) -> (i32, i32) {
+    if d.fuel_ticks <= 0i32 || min_ticks <= 0i32 { return (0i32, 1i32) }
+    let take: i32 = if d.fuel_ticks < min_ticks { d.fuel_ticks } else { min_ticks }
+    let mult: i32 = clamp_i32((d.fuel_mult_c + 50i32) / 100i32, 1i32, 16i32)
+    d.fuel_ticks -= take
+    if d.fuel_ticks == 0i32 { d.fuel_mult_c = 100i32 }
+    (take, mult)
+}
+
+/// Serializes `JdtItemData` to compact binary bytes.
+pub fn encode_item_data(d: JdtItemData) -> Vec<u8> {
+    let b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(128u64)
+    b.push_u32_le(ID_MAGIC)
+    b.push_byte(ID_VERSION)
+    let flags: u8 = (if d.enabled { 1u8 } else { 0u8 })
+        | (if d.has_bound { 2u8 } else { 0u8 })
+        | (if d.copied.valid || d.copied.mask != 0x3Fu8 { 4u8 } else { 0u8 })
+        | (if !d.pg_fuel.is_empty() || d.pg_burn_left > 0i32 { 8u8 } else { 0u8 })
+    b.push_byte(flags)
+    bw_i32(mut b, d.energy)
+    b.push_u64_le(d.installed_ab)
+    b.push_u64_le(d.enabled_ab)
+    b.push_byte(fluid_to_u8(d.fluid_kind))
+    bw_i32(mut b, d.fluid_mb)
+    bw_i32(mut b, d.fuel_ticks)
+    bw_i32(mut b, d.fuel_mult_c)
+    bw_i32(mut b, d.potion_mb)
+    b.push_u32_le(d.potion_rgb)
+    b.push_u32_le(d.potion_meta)
+    b.push_u64_le(d.gun_id)
+    bw_i32(mut b, d.selected_fav)
+    if d.has_bound {
+        bw_coord(mut b, d.bound_pos)
+        b.push_byte(d.bound_face)
+    }
+    if (flags & 8u8) != 0u8 {
+        bw_stack(mut b, d.pg_fuel)
+        bw_i32(mut b, d.pg_burn_left)
+        bw_i32(mut b, d.pg_burn_max)
+        bw_i32(mut b, d.pg_burn_mult)
+    }
+    let an: u64 = if d.ab_entries.len() > 49u64 { 49u64 } else { d.ab_entries.len() }
+    b.push_byte(an.to_u8())
+    let ai_i: u64 = 0u64
+    while ai_i < an {
+        let e: AbilityEntry = d.ab_entries[ai_i]
+        b.push_byte(e.ab)
+        bw_i32(mut b, e.value)
+        b.push_u16_le(e.key_code)
+        b.push_byte(e.custom)
+        b.push_u64_le(e.active_until)
+        b.push_u64_le(e.cd_until)
+        ai_i += 1u64
+    }
+    let fn_cnt: u64 = if d.favorites.len() > MAX_PORTAL_FAVORITES { MAX_PORTAL_FAVORITES } else { d.favorites.len() }
+    b.push_byte(fn_cnt.to_u8())
+    let fi: u64 = 0u64
+    while fi < fn_cnt {
+        bw_str(mut b, d.favorites[fi].name, 32u64)
+        bw_coord(mut b, d.favorites[fi].pos)
+        b.push_byte(d.favorites[fi].facing)
+        fi += 1u64
+    }
+    if (flags & 4u8) != 0u8 {
+        let c: CopiedSettings = d.copied
+        bw_bool(mut b, c.valid)
+        b.push_byte(c.mask)
+        b.push_byte(c.src_kind)
+        b.push_byte(rs_mode_to_u8(c.rs_mode))
+        bw_i32(mut b, c.tick_speed)
+        b.push_byte(c.direction)
+        bw_i32(mut b, c.area.rx)
+        bw_i32(mut b, c.area.ry)
+        bw_i32(mut b, c.area.rz)
+        bw_i32(mut b, c.area.ox)
+        bw_i32(mut b, c.area.oy)
+        bw_i32(mut b, c.area.oz)
+        bw_bool(mut b, c.area.render_area)
+        bw_bool(mut b, c.filter_allow)
+        bw_bool(mut b, c.filter_nbt)
+        let k: u64 = 0u64
+        while k < 9u64 {
+            bw_stack(mut b, c.filters[k])
+            k += 1u64
+        }
+    }
+    std.bytes.Bytes.into_vec(move b)
+}
+
+/// Decodes `JdtItemData` from binary bytes, returning `.None` on invalid/truncated input.
+pub fn decode_item_data(src: [u8]) -> Option<JdtItemData> {
+    let r: ByteReader = ByteReader.new()
+    if r.u32(src) != ID_MAGIC { return .None }
+    if r.u8(src) != ID_VERSION { return .None }
+    let flags: u8 = r.u8(src)
+    let d: JdtItemData = JdtItemData.default()
+    d.enabled = (flags & 1u8) != 0u8
+    d.has_bound = (flags & 2u8) != 0u8
+    d.energy = clamp_i32(r.i32(src), 0i32, 0x7FFF_FFFFi32)
+    let ab_all: u64 = (1u64 << 49u64) - 1u64
+    d.installed_ab = r.u64(src) & ab_all
+    d.enabled_ab = r.u64(src) & ab_all
+    let fk: u8 = r.u8(src)
+    if fk > 13u8 { return .None }
+    d.fluid_kind = fluid_from_u8(fk)
+    d.fluid_mb = clamp_i32(r.i32(src), 0i32, 0x7FFF_FFFFi32)
+    if d.fluid_mb == 0i32 { d.fluid_kind = .None }
+    d.fuel_ticks = clamp_i32(r.i32(src), 0i32, 0x7FFF_FFFFi32)
+    d.fuel_mult_c = clamp_i32(r.i32(src), 100i32, 1600i32)
+    d.potion_mb = clamp_i32(r.i32(src), 0i32, POTION_CANISTER_MAX_MB)
+    d.potion_rgb = r.u32(src) & 0x00FF_FFFFu32
+    d.potion_meta = r.u32(src)
+    d.gun_id = r.u64(src)
+    d.selected_fav = clamp_i32(r.i32(src), -1i32, 11i32)
+    if d.has_bound {
+        d.bound_pos = r.coord(src)
+        let bf: u8 = r.u8(src)
+        d.bound_face = if bf > 5u8 { DIR_UP } else { bf }
+    }
+    if (flags & 8u8) != 0u8 {
+        d.pg_fuel = r.stack(src)
+        d.pg_burn_left = clamp_i32(r.i32(src), 0i32, 0x7FFF_FFFFi32)
+        d.pg_burn_max = clamp_i32(r.i32(src), 0i32, 0x7FFF_FFFFi32)
+        d.pg_burn_mult = clamp_i32(r.i32(src), 1i32, 64i32)
+    }
+    let an: u8 = r.u8(src)
+    if an > 49u8 { return .None }
+    let ai_i: u8 = 0u8
+    while ai_i < an {
+        let ab: u8 = r.u8(src)
+        let val: i32 = r.i32(src)
+        let kc: u16 = r.u16(src)
+        let cu: u8 = r.u8(src)
+        let au: u64 = r.u64(src)
+        let cd: u64 = r.u64(src)
+        if ab < 49u8 {
+            d.ab_entries.push(AbilityEntry { ab, value: val, key_code: kc, custom: cu, active_until: au, cd_until: cd })
+        }
+        ai_i += 1u8
+    }
+    let fn_cnt: u8 = r.u8(src)
+    if fn_cnt.to_u64() > MAX_PORTAL_FAVORITES { return .None }
+    let fi: u8 = 0u8
+    while fi < fn_cnt {
+        let nm: str = r.str_bounded(src, 32u64)
+        let pos: BlockCoord = r.coord(src)
+        let fc: u8 = r.u8(src)
+        if r.bad || fc > 5u8 { return .None }
+        d.favorites.push(PortalFavorite { name: move nm, pos, facing: fc })
+        fi += 1u8
+    }
+    if (flags & 4u8) != 0u8 {
+        let c: CopiedSettings = CopiedSettings.default()
+        c.valid = r.bool(src)
+        c.mask = r.u8(src) & 0x3Fu8
+        c.src_kind = r.u8(src)
+        c.rs_mode = rs_mode_from_u8(r.u8(src))
+        c.tick_speed = clamp_i32(r.i32(src), 1i32, 1200i32)
+        let dir: u8 = r.u8(src)
+        c.direction = if dir > 5u8 { DIR_NORTH } else { dir }
+        c.area = (AreaData {
+            rx: r.i32(src), ry: r.i32(src), rz: r.i32(src),
+            ox: r.i32(src), oy: r.i32(src), oz: r.i32(src),
+            render_area: r.bool(src),
+        }).clamped()
+        c.filter_allow = r.bool(src)
+        c.filter_nbt = r.bool(src)
+        let k: u64 = 0u64
+        while k < 9u64 {
+            c.filters[k] = r.stack(src)
+            k += 1u64
+        }
+        d.copied = c
+    }
+    if r.bad { return .None }
+    .Some(move d)
+}
+
+priv fn u64_le_bytes(v: u64) -> [u8; 8] {
+    let out: [u8; 8] = [0u8; 8]
+    wire.put_u64_le(mut out, 0u64, v)
+    out
+}
+
+/// Reads `JdtItemData` from canonical `MCP1` bytes (also honoring external `marrow:energy`).
+pub fn read_item_data_from_mcp1(raw: [u8]) -> JdtItemData {
+    if raw.len() == 0u64 || component.is_empty_canonical_patch(raw) {
+        return JdtItemData.default()
+    }
+    let .Some(unwrapped) = component.unwrap_host_custom_data_mcp1(raw) else {
+        return JdtItemData.default()
+    }
+    let .Some(patch) = component.decode_patch(unwrapped.view_of()) else {
+        return JdtItemData.default()
+    }
+    let d: JdtItemData = match patch.get_payload(COMP_KEY_DATA) {
+        .Some(p) => decode_item_data(p) ?? JdtItemData.default(),
+        .None => JdtItemData.default(),
+    }
+    if patch.get_payload(component.KEY_ENERGY) is .Some(ep) {
+        if component.decode_energy_i64(ep) is .Some(ev) {
+            d.energy = clamp_i64(ev, 0i64, 0x7FFF_FFFFi64).to_i32()
+        }
+    }
+    d
+}
+
+/// Encodes `d` as an unwrapped canonical `MCP1` overlay patch (preserving siblings on `component_merge`).
+pub fn build_item_mcp1_overlay(item_hash: u64, d: JdtItemData, cfg: JdtConfig) -> Option<Vec<u8>> {
+    let patch: component.ComponentPatch = component.ComponentPatch.new()
+    let enc: Vec<u8> = encode_item_data(d)
+    patch.set_key(COMP_KEY_DATA, enc.view_of())
+    let max_fe: i32 = item_max_energy(item_hash, cfg)
+    if max_fe > 0i32 {
+        let e: i32 = clamp_i32(d.energy, 0i32, max_fe)
+        let ep: Vec<u8> = component.encode_energy_i64(e.to_i64())
+        patch.set_key(component.KEY_ENERGY, ep.view_of())
+        let bv: [u8; 8] = u64_le_bytes(e.to_u64())
+        let bm: [u8; 8] = u64_le_bytes(max_fe.to_u64())
+        patch.set_key(COMP_KEY_BAR_VAL, bv)
+        patch.set_key(COMP_KEY_BAR_MAX, bm)
+    } else if item_hash == jdt_hash("fuel_canister") {
+        let bv: [u8; 8] = u64_le_bytes(clamp_i32(d.fuel_ticks, 0i32, cfg.fuel_canister_max_fuel).to_u64())
+        let bm: [u8; 8] = u64_le_bytes(cfg.fuel_canister_max_fuel.to_u64())
+        patch.set_key(COMP_KEY_BAR_VAL, bv)
+        patch.set_key(COMP_KEY_BAR_MAX, bm)
+    } else if item_hash == jdt_hash("fluid_canister") {
+        let bv: [u8; 8] = u64_le_bytes(clamp_i32(d.fluid_mb, 0i32, FLUID_CANISTER_MAX_MB).to_u64())
+        let bm: [u8; 8] = u64_le_bytes(FLUID_CANISTER_MAX_MB.to_u64())
+        patch.set_key(COMP_KEY_BAR_VAL, bv)
+        patch.set_key(COMP_KEY_BAR_MAX, bm)
+    } else if item_hash == jdt_hash("potion_canister") {
+        let bv: [u8; 8] = u64_le_bytes(clamp_i32(d.potion_mb, 0i32, POTION_CANISTER_MAX_MB).to_u64())
+        let bm: [u8; 8] = u64_le_bytes(POTION_CANISTER_MAX_MB.to_u64())
+        patch.set_key(COMP_KEY_BAR_VAL, bv)
+        patch.set_key(COMP_KEY_BAR_MAX, bm)
+    } else if item_hash == jdt_hash("totem_of_death_recall") {
+        let bv: [u8; 8] = u64_le_bytes(if d.has_bound { 1u64 } else { 0u64 })
+        patch.set_key(COMP_KEY_BAR_VAL, bv)
+    }
+    component.encode_patch_checked(patch)
+}
+
+/// Reads raw canonical `MCP1` bytes for `meta_id` from the host.
+pub fn read_host_mcp1(meta_id: u32) -> Option<Vec<u8>> needs { marrow.WorldRead } {
+    if meta_id == component.META_ID_EMPTY {
+        return .Some(component.empty_patch_bytes())
+    }
+    if meta_id == marrow.META_ID_INVALID {
+        return .None
+    }
+    let buf: [u8; 1024] = [0u8; 1024]
+    let n: i64 = marrow.WorldRead.component_read(meta_id, 0u64, mut buf)
+    if n <= 0i64 || n.to_u64() > component.MAX_PATCH_BYTES {
+        return .None
+    }
+    let need: u64 = n.to_u64()
+    if need <= 1024u64 {
+        let out: Vec<u8> = Vec.with_capacity<u8>(need)
+        let i: u64 = 0u64
+        while i < need {
+            out.push(buf[i])
+            i += 1u64
+        }
+        return .Some(move out)
+    }
+    let big: Vec<u8> = Vec.filled<u8>(need, 0u8)
+    let n2: i64 = marrow.WorldRead.component_read(meta_id, 0u64, mut big.view_of_mut())
+    if n2 != n { return .None }
+    .Some(move big)
+}
+
+/// Reads `JdtItemData` for a live `meta_id`.
+pub fn read_item_data_live(meta_id: u32) -> JdtItemData needs { marrow.WorldRead } {
+    if meta_id == 0u32 || meta_id == marrow.META_ID_INVALID {
+        return JdtItemData.default()
+    }
+    match read_host_mcp1(meta_id) {
+        .Some(raw) => read_item_data_from_mcp1(raw.view_of()),
+        .None => JdtItemData.default(),
+    }
+}
+
+priv fn custom_model_snbt(item_hash: u64, d: JdtItemData) -> str {
+    if item_has_active_model(item_hash) {
+        return if d.enabled {
+            "{\"minecraft:custom_model_data\":{flags:[0b]}}"
+        } else {
+            "{\"minecraft:custom_model_data\":{flags:[1b]}}"
+        }
+    }
+    if item_hash == jdt_hash("fluid_canister") {
+        let lvl: i32 = if d.fluid_mb <= 0i32 { 0i32 } else { clamp_i32((d.fluid_mb * 8i32 + FLUID_CANISTER_MAX_MB - 1i32) / FLUID_CANISTER_MAX_MB, 1i32, 8i32) }
+        let rgb: u32 = (fluid_color_rgba(d.fluid_kind) >> 8u32) & 0x00FF_FFFFu32
+        let argb_i: i64 = rgb.to_i64() - 16777216i64
+        return "{\"minecraft:custom_model_data\":{floats:[${lvl}.0f],colors:[${argb_i}]}}"
+    }
+    if item_hash == jdt_hash("potion_canister") {
+        let lvl: i32 = if d.potion_mb <= 0i32 { 0i32 } else { clamp_i32((d.potion_mb * 4i32 + POTION_CANISTER_MAX_MB - 1i32) / POTION_CANISTER_MAX_MB, 1i32, 4i32) }
+        let argb_i: i64 = (d.potion_rgb & 0x00FF_FFFFu32).to_i64() - 16777216i64
+        return "{\"minecraft:custom_model_data\":{floats:[${lvl}.0f],colors:[${argb_i}]}}"
+    }
+    if item_hash == jdt_hash("portalgun_v2") {
+        let lvl: i32 = if d.fluid_mb <= 0i32 { 0i32 } else if d.fluid_mb < 334i32 { 1i32 } else if d.fluid_mb < 667i32 { 2i32 } else { 3i32 }
+        return "{\"minecraft:custom_model_data\":{floats:[${lvl}.0f]}}"
+    }
+    ""
+}
+
+/// Synchronously merges `d` onto `base_meta_id` (preserving enchantments/name/damage)
+/// and updates `minecraft:custom_model_data` when applicable.
+pub fn intern_item_data_live(
+    item_hash: u64,
+    base_meta_id: u32,
+    d: JdtItemData,
+    cfg: JdtConfig,
+) -> Option<u32> needs { marrow.WorldWrite } {
+    let .Some(overlay) = build_item_mcp1_overlay(item_hash, d, cfg) else { return .None }
+    let base: u32 = if base_meta_id == marrow.META_ID_INVALID { 0u32 } else { base_meta_id }
+    let mid: u32 = marrow.WorldWrite.component_merge(base, overlay.view_of())
+    if mid == marrow.META_ID_INVALID { return .None }
+    let snbt: str = custom_model_snbt(item_hash, d)
+    if !snbt.is_empty() {
+        let mid2: u32 = marrow.WorldWrite.component_intern_snbt(mid, marrow.SNBT_ITEM_COMPONENTS, snbt)
+        if mid2 != marrow.META_ID_INVALID {
+            return .Some(mid2)
+        }
+    }
+    .Some(mid)
+}
+
+/// Writes updated `JdtItemData` back into `player_id`'s inventory `slot`.
+pub fn save_item_to_player_slot(
+    player_id: u32,
+    slot: u16,
+    st: JdtStack,
+    d: JdtItemData,
+    cfg: JdtConfig,
+) -> Option<JdtStack> needs { marrow.WorldWrite } {
+    if st.is_empty() { return .None }
+    let .Some(new_mid) = intern_item_data_live(st.item_hash, st.meta_id, d, cfg) else { return .None }
+    let next: JdtStack = JdtStack { item_hash: st.item_hash, count: st.count, meta_id: new_mid }
+    if !marrow.WorldWrite.set_player_slot(player_id, slot, stack_to_handle(next)) {
+        return .None
+    }
+    .Some(next)
+}

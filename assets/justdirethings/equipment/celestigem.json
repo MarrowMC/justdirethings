@@ -1,0 +1,14 @@
+{
+  "layers": {
+    "humanoid": [
+      {
+        "texture": "justdirethings:celestigem"
+      }
+    ],
+    "humanoid_leggings": [
+      {
+        "texture": "justdirethings:celestigem"
+      }
+    ]
+  }
+}

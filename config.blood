@@ -1,0 +1,454 @@
+namespace justdirethings
+
+// Complete client + server configuration matching upstream `Config.java` (1.6.11),
+// persisted through `marrow.Save.cfg_get` / `cfg_set` with strict range clamping.
+
+/// All Just Dire Things client and server configuration options.
+@derive(Copy)
+pub struct JdtConfig {
+    /// Client cooldown overlay X offset (`-500..=500`, default `91`).
+    pub overlay_x: i32
+    /// Client cooldown overlay Y offset (`0..=500`, default `70`).
+    pub overlay_y: i32
+    /// Whether goo blocks can become exhausted after finishing a spread.
+    pub goo_can_die: bool
+    /// Chance (`0..=10000` bps, default `1000` = `0.10`) for goo to die on finish.
+    pub goo_death_chance_bps: i32
+    /// Minimum allowed machine `tick_speed` (`1..=100`, default `1`).
+    pub min_machine_tick_speed: i32
+    /// Bitmask of enabled abilities (`0..=48`; all enabled by default).
+    pub enabled_abilities: u64
+    /// Max blocks broken per action for Ferricore tools (`1..=2048`, default `64`).
+    pub max_break_ferricore: i32
+    /// Max blocks broken per action for Blazegold tools (`1..=2048`, default `128`).
+    pub max_break_blazegold: i32
+    /// Max blocks broken per action for Celestigem tools (`1..=2048`, default `192`).
+    pub max_break_celestigem: i32
+    /// Max blocks broken per action for Eclipse Alloy tools (`1..=2048`, default `256`).
+    pub max_break_eclipsealloy: i32
+    /// Generator T1 FE produced per fuel tick (default `15`).
+    pub gen_t1_fe_per_fuel_tick: i32
+    /// Generator T1 burn speed multiplier (default `4`).
+    pub gen_t1_burn_mult: i32
+    /// Generator T1 max FE capacity (default `1_000_000`).
+    pub gen_t1_max_fe: i32
+    /// Generator T1 max FE output per tick (default `1_000`).
+    pub gen_t1_fe_per_tick: i32
+    /// Fluid Generator T1 max FE capacity (default `5_000_000`).
+    pub gen_fluid_max_fe: i32
+    /// Fluid Generator T1 max FE output per tick (default `5_000`).
+    pub gen_fluid_fe_per_tick: i32
+    /// Refined T2 fuel FE per mB (default `450`).
+    pub fuel_t2_fe_per_mb: i32
+    /// Refined T3 fuel FE per mB (default `1_300`).
+    pub fuel_t3_fe_per_mb: i32
+    /// Refined T4 fuel FE per mB (default `4_000`).
+    pub fuel_t4_fe_per_mb: i32
+    /// Fuel Canister minimum ticks consumed per burn (default `200`).
+    pub fuel_canister_min_ticks: i32
+    /// Fuel Canister maximum stored fuel ticks (default `10_000_000`).
+    pub fuel_canister_max_fuel: i32
+    /// Energy Transmitter T1 max FE (default `1_000_000`).
+    pub energy_tx_max_rf: i32
+    /// Energy Transmitter T1 FE per tick per target (default `1_000`).
+    pub energy_tx_rf_per_tick: i32
+    /// Energy Transmitter T1 loss percent per block in bps (`0..=10000`, default `100` = `1.0%`).
+    pub energy_tx_loss_bps: i32
+    /// Pocket Generator FE per fuel tick (default `15`).
+    pub pocket_gen_fe_per_fuel_tick: i32
+    /// Pocket Generator burn speed multiplier (default `4`).
+    pub pocket_gen_burn_mult: i32
+    /// Pocket Generator max FE (default `1_000_000`).
+    pub pocket_gen_max_fe: i32
+    /// Pocket Generator FE transfer per tick (default `5_000`).
+    pub pocket_gen_fe_per_tick: i32
+    /// Portal Gun V1 FE capacity (default `100_000`).
+    pub portal_gun_v1_rf_cap: i32
+    /// Portal Gun V1 FE cost per shot (default `1_000`).
+    pub portal_gun_v1_rf_cost: i32
+    /// Portal Gun V2 FE capacity (default `1_000_000`).
+    pub portal_gun_v2_rf_cap: i32
+    /// Portal Gun V2 FE cost per shot (default `5_000`).
+    pub portal_gun_v2_rf_cost: i32
+    /// Time Wand FE capacity (default `100_000`).
+    pub time_wand_rf_cap: i32
+    /// Time Wand base FE cost (default `100`).
+    pub time_wand_rf_cost: i32
+    /// Time Wand base fluid cost in tenths of mB (default `5` = `0.5` mB).
+    pub time_wand_fluid_cost_tenths: i32
+    /// Time Wand max multiplier (power of 2, `2..=256`, default `256`).
+    pub time_wand_max_mult: i32
+    /// Whether fake players may use the Time Wand (default `true`).
+    pub time_wand_fake_player: bool
+    /// Polymorphic Wand V1 fluid cost in mB (default `100`).
+    pub poly_wand_fluid_cost: i32
+    /// Polymorphic Wand V1 max fluid in mB (default `2_000`).
+    pub poly_wand_max_fluid: i32
+    /// Polymorphic Wand V2 FE cost (default `50_000`).
+    pub poly_wand_v2_fe_cost: i32
+    /// Polymorphic Wand V2 FE capacity (default `1_000_000`).
+    pub poly_wand_v2_fe_cap: i32
+    /// Polymorphic Wand V2 fluid cost in mB (default `250`).
+    pub poly_wand_v2_fluid_cost: i32
+    /// Polymorphic Wand V2 max fluid in mB (default `8_000`).
+    pub poly_wand_v2_max_fluid: i32
+    /// Paradox Machine FE capacity (default `10_000_000`).
+    pub paradox_rf_cap: i32
+    /// Paradox Machine FE per restored block (default `250_000`).
+    pub paradox_rf_per_block: i32
+    /// Paradox Machine FE per restored entity (default `250_000`).
+    pub paradox_rf_per_entity: i32
+    /// Paradox Machine time fluid capacity in mB (default `16_000`).
+    pub paradox_fluid_cap: i32
+    /// Paradox Machine time fluid per restored block in mB (default `50`).
+    pub paradox_fluid_per_block: i32
+    /// Paradox Machine time fluid per restored entity in mB (default `50`).
+    pub paradox_fluid_per_entity: i32
+    /// Paradox energy per block in hundredths (default `25` = `0.25`).
+    pub paradox_energy_per_block_c: i32
+    /// Paradox energy per entity in hundredths (default `25` = `0.25`).
+    pub paradox_energy_per_entity_c: i32
+    /// Paradox energy max in hundredths (default `10_000` = `100.0`).
+    pub paradox_energy_max_c: i32
+    /// Whether Paradox Machine restricts mob restoration (default `false`).
+    pub paradox_restricted_mobs: bool
+    /// Whether Player Accessor blocks cross-dimension access to blacklisted dims.
+    pub player_accessor_dim_blacklist: bool
+    /// Player Accessor validation interval in ticks (`0..=5000`, default `100`).
+    pub player_accessor_validation_ticks: i32
+    /// Whether Time Crystal uses custom dimension IDs (default `false`).
+    pub time_crystal_custom_dims: bool
+}
+
+/// Returns the default `JdtConfig` matching upstream `Config.java`.
+@budget(max_heap_allocs: 0)
+pub fn JdtConfig.default() -> JdtConfig {
+    JdtConfig {
+        overlay_x: 91i32,
+        overlay_y: 70i32,
+        goo_can_die: true,
+        goo_death_chance_bps: 1000i32,
+        min_machine_tick_speed: 1i32,
+        enabled_abilities: (1u64 << 49u64) - 1u64,
+        max_break_ferricore: 64i32,
+        max_break_blazegold: 128i32,
+        max_break_celestigem: 192i32,
+        max_break_eclipsealloy: 256i32,
+        gen_t1_fe_per_fuel_tick: 15i32,
+        gen_t1_burn_mult: 4i32,
+        gen_t1_max_fe: 1000000i32,
+        gen_t1_fe_per_tick: 1000i32,
+        gen_fluid_max_fe: 5000000i32,
+        gen_fluid_fe_per_tick: 5000i32,
+        fuel_t2_fe_per_mb: 450i32,
+        fuel_t3_fe_per_mb: 1300i32,
+        fuel_t4_fe_per_mb: 4000i32,
+        fuel_canister_min_ticks: 200i32,
+        fuel_canister_max_fuel: 10000000i32,
+        energy_tx_max_rf: 1000000i32,
+        energy_tx_rf_per_tick: 1000i32,
+        energy_tx_loss_bps: 100i32,
+        pocket_gen_fe_per_fuel_tick: 15i32,
+        pocket_gen_burn_mult: 4i32,
+        pocket_gen_max_fe: 1000000i32,
+        pocket_gen_fe_per_tick: 5000i32,
+        portal_gun_v1_rf_cap: 100000i32,
+        portal_gun_v1_rf_cost: 1000i32,
+        portal_gun_v2_rf_cap: 1000000i32,
+        portal_gun_v2_rf_cost: 5000i32,
+        time_wand_rf_cap: 100000i32,
+        time_wand_rf_cost: 100i32,
+        time_wand_fluid_cost_tenths: 5i32,
+        time_wand_max_mult: 256i32,
+        time_wand_fake_player: true,
+        poly_wand_fluid_cost: 100i32,
+        poly_wand_max_fluid: 2000i32,
+        poly_wand_v2_fe_cost: 50000i32,
+        poly_wand_v2_fe_cap: 1000000i32,
+        poly_wand_v2_fluid_cost: 250i32,
+        poly_wand_v2_max_fluid: 8000i32,
+        paradox_rf_cap: 10000000i32,
+        paradox_rf_per_block: 250000i32,
+        paradox_rf_per_entity: 250000i32,
+        paradox_fluid_cap: 16000i32,
+        paradox_fluid_per_block: 50i32,
+        paradox_fluid_per_entity: 50i32,
+        paradox_energy_per_block_c: 25i32,
+        paradox_energy_per_entity_c: 25i32,
+        paradox_energy_max_c: 10000i32,
+        paradox_restricted_mobs: false,
+        player_accessor_dim_blacklist: false,
+        player_accessor_validation_ticks: 100i32,
+        time_crystal_custom_dims: false,
+    }
+}
+
+/// Returns `true` if ability `ab` is enabled in server config.
+@budget(max_heap_allocs: 0)
+pub fn JdtConfig.ability_enabled(c: JdtConfig, ab: u8) -> bool {
+    (c.enabled_abilities & ab_bit(ab)) != 0u64
+}
+
+/// Returns the max multi-block break count for tool `tier` (`1..=4`).
+@budget(max_heap_allocs: 0)
+pub fn JdtConfig.max_break_for_tier(c: JdtConfig, tier: u8) -> i32 {
+    match tier {
+        1u8 => c.max_break_ferricore,
+        2u8 => c.max_break_blazegold,
+        3u8 => c.max_break_celestigem,
+        4u8 => c.max_break_eclipsealloy,
+        _ => c.max_break_ferricore,
+    }
+}
+
+/// Returns the configured max FE for `MachineKind`.
+@budget(max_heap_allocs: 0)
+pub fn JdtConfig.machine_max_fe(c: JdtConfig, k: MachineKind) -> i32 {
+    match k {
+        .GeneratorT1 => c.gen_t1_max_fe,
+        .GeneratorFluidT1 => c.gen_fluid_max_fe,
+        .EnergyTransmitter => c.energy_tx_max_rf,
+        .ParadoxMachine => c.paradox_rf_cap,
+        _ => if machine_spec(k).has_energy { FE_CAP_MACHINE_T2 } else { 0i32 },
+    }
+}
+
+/// Returns the configured max fluid in mB for `MachineKind`.
+@budget(max_heap_allocs: 0)
+pub fn JdtConfig.machine_max_mb(c: JdtConfig, k: MachineKind) -> i32 {
+    if k == .ParadoxMachine { c.paradox_fluid_cap } else { machine_spec(k).fluid_cap_mb }
+}
+
+/// Returns FE per mB for a refined fuel fluid (`0` otherwise).
+@budget(max_heap_allocs: 0)
+pub fn JdtConfig.refined_fuel_fe(c: JdtConfig, f: FluidKind) -> i32 {
+    match f {
+        .RefinedT2 => c.fuel_t2_fe_per_mb,
+        .RefinedT3 => c.fuel_t3_fe_per_mb,
+        .RefinedT4 => c.fuel_t4_fe_per_mb,
+        _ => 0i32,
+    }
+}
+
+/// Clamps all fields of `c` into valid upstream ranges.
+@budget(max_heap_allocs: 0)
+pub fn JdtConfig.clamped(c: JdtConfig) -> JdtConfig {
+    let o: JdtConfig = c
+    let imax: i32 = 0x7FFF_FFFFi32
+    o.overlay_x = clamp_i32(o.overlay_x, -500i32, 500i32)
+    o.overlay_y = clamp_i32(o.overlay_y, 0i32, 500i32)
+    o.goo_death_chance_bps = clamp_i32(o.goo_death_chance_bps, 0i32, 10000i32)
+    o.min_machine_tick_speed = clamp_i32(o.min_machine_tick_speed, 1i32, 100i32)
+    o.enabled_abilities = o.enabled_abilities & ((1u64 << 49u64) - 1u64)
+    o.max_break_ferricore = clamp_i32(o.max_break_ferricore, 1i32, 2048i32)
+    o.max_break_blazegold = clamp_i32(o.max_break_blazegold, 1i32, 2048i32)
+    o.max_break_celestigem = clamp_i32(o.max_break_celestigem, 1i32, 2048i32)
+    o.max_break_eclipsealloy = clamp_i32(o.max_break_eclipsealloy, 1i32, 2048i32)
+    o.gen_t1_fe_per_fuel_tick = clamp_i32(o.gen_t1_fe_per_fuel_tick, 1i32, imax)
+    o.gen_t1_burn_mult = clamp_i32(o.gen_t1_burn_mult, 1i32, 1000i32)
+    o.gen_t1_max_fe = clamp_i32(o.gen_t1_max_fe, 1i32, imax)
+    o.gen_t1_fe_per_tick = clamp_i32(o.gen_t1_fe_per_tick, 1i32, imax)
+    o.gen_fluid_max_fe = clamp_i32(o.gen_fluid_max_fe, 1i32, imax)
+    o.gen_fluid_fe_per_tick = clamp_i32(o.gen_fluid_fe_per_tick, 1i32, imax)
+    o.fuel_t2_fe_per_mb = clamp_i32(o.fuel_t2_fe_per_mb, 1i32, imax)
+    o.fuel_t3_fe_per_mb = clamp_i32(o.fuel_t3_fe_per_mb, 1i32, imax)
+    o.fuel_t4_fe_per_mb = clamp_i32(o.fuel_t4_fe_per_mb, 1i32, imax)
+    o.fuel_canister_min_ticks = clamp_i32(o.fuel_canister_min_ticks, 100i32, imax)
+    o.fuel_canister_max_fuel = clamp_i32(o.fuel_canister_max_fuel, 100i32, imax)
+    o.energy_tx_max_rf = clamp_i32(o.energy_tx_max_rf, 1i32, imax)
+    o.energy_tx_rf_per_tick = clamp_i32(o.energy_tx_rf_per_tick, 1i32, imax)
+    o.energy_tx_loss_bps = clamp_i32(o.energy_tx_loss_bps, 0i32, 10000i32)
+    o.pocket_gen_fe_per_fuel_tick = clamp_i32(o.pocket_gen_fe_per_fuel_tick, 1i32, imax)
+    o.pocket_gen_burn_mult = clamp_i32(o.pocket_gen_burn_mult, 1i32, 1000i32)
+    o.pocket_gen_max_fe = clamp_i32(o.pocket_gen_max_fe, 1i32, imax)
+    o.pocket_gen_fe_per_tick = clamp_i32(o.pocket_gen_fe_per_tick, 1i32, imax)
+    o.portal_gun_v1_rf_cap = clamp_i32(o.portal_gun_v1_rf_cap, 1i32, imax)
+    o.portal_gun_v1_rf_cost = clamp_i32(o.portal_gun_v1_rf_cost, 1i32, imax)
+    o.portal_gun_v2_rf_cap = clamp_i32(o.portal_gun_v2_rf_cap, 1i32, imax)
+    o.portal_gun_v2_rf_cost = clamp_i32(o.portal_gun_v2_rf_cost, 1i32, imax)
+    o.time_wand_rf_cap = clamp_i32(o.time_wand_rf_cap, 1i32, imax)
+    o.time_wand_rf_cost = clamp_i32(o.time_wand_rf_cost, 0i32, imax)
+    o.time_wand_fluid_cost_tenths = clamp_i32(o.time_wand_fluid_cost_tenths, 0i32, 100000i32)
+    o.time_wand_max_mult = clamp_i32(o.time_wand_max_mult, 2i32, 256i32)
+    o.poly_wand_fluid_cost = clamp_i32(o.poly_wand_fluid_cost, 1i32, imax)
+    o.poly_wand_max_fluid = clamp_i32(o.poly_wand_max_fluid, 1i32, imax)
+    o.poly_wand_v2_fe_cost = clamp_i32(o.poly_wand_v2_fe_cost, 1i32, imax)
+    o.poly_wand_v2_fe_cap = clamp_i32(o.poly_wand_v2_fe_cap, 1i32, imax)
+    o.poly_wand_v2_fluid_cost = clamp_i32(o.poly_wand_v2_fluid_cost, 1i32, imax)
+    o.poly_wand_v2_max_fluid = clamp_i32(o.poly_wand_v2_max_fluid, 1i32, imax)
+    o.paradox_rf_cap = clamp_i32(o.paradox_rf_cap, 1i32, imax)
+    o.paradox_rf_per_block = clamp_i32(o.paradox_rf_per_block, 0i32, imax)
+    o.paradox_rf_per_entity = clamp_i32(o.paradox_rf_per_entity, 0i32, imax)
+    o.paradox_fluid_cap = clamp_i32(o.paradox_fluid_cap, 1i32, imax)
+    o.paradox_fluid_per_block = clamp_i32(o.paradox_fluid_per_block, 0i32, imax)
+    o.paradox_fluid_per_entity = clamp_i32(o.paradox_fluid_per_entity, 0i32, imax)
+    o.paradox_energy_per_block_c = clamp_i32(o.paradox_energy_per_block_c, 0i32, 1000000i32)
+    o.paradox_energy_per_entity_c = clamp_i32(o.paradox_energy_per_entity_c, 0i32, 1000000i32)
+    o.paradox_energy_max_c = clamp_i32(o.paradox_energy_max_c, 0i32, 1000000i32)
+    o.player_accessor_validation_ticks = clamp_i32(o.player_accessor_validation_ticks, 0i32, 5000i32)
+    o
+}
+
+priv fn cfg_read_i32(key: str, def: i32) -> i32 needs { marrow.Save } {
+    let s: str = marrow.Save.cfg_get(key, "")
+    if s.is_empty() { return def }
+    let v: i64 = try { std.num.parse_i64(s.trim())? } catch {
+        std.Malformed { .. } => def.to_i64(),
+        std.Overflow { .. } => def.to_i64(),
+    }
+    clamp_i64(v, -2147483648i64, 2147483647i64).to_i32()
+}
+
+priv fn cfg_read_bool(key: str, def: bool) -> bool needs { marrow.Save } {
+    let s: str = marrow.Save.cfg_get(key, "")
+    if s.is_empty() { return def }
+    let t: str = s.trim()
+    if t == "true" || t == "1" { true }
+    else if t == "false" || t == "0" { false }
+    else { def }
+}
+
+priv fn cfg_write_i32(key: str, v: i32) needs { marrow.Save } {
+    marrow.Save.cfg_set(key, "${v}")
+}
+
+priv fn cfg_write_bool(key: str, v: bool) needs { marrow.Save } {
+    marrow.Save.cfg_set(key, if v { "true" } else { "false" })
+}
+
+/// Loads `JdtConfig` from `marrow.Save` and clamps all values.
+pub fn JdtConfig.load() -> JdtConfig needs { marrow.Save } {
+    let c: JdtConfig = JdtConfig.default()
+    c.overlay_x = cfg_read_i32("justdirethings.overlay_x_position", c.overlay_x)
+    c.overlay_y = cfg_read_i32("justdirethings.overlay_y_position", c.overlay_y)
+    c.goo_can_die = cfg_read_bool("justdirethings.goo_can_die", c.goo_can_die)
+    c.goo_death_chance_bps = cfg_read_i32("justdirethings.goo_death_chance_bps", c.goo_death_chance_bps)
+    c.min_machine_tick_speed = cfg_read_i32("justdirethings.minimum_machine_tick_speed", c.min_machine_tick_speed)
+    c.max_break_ferricore = cfg_read_i32("justdirethings.tool_max_break_ferricore", c.max_break_ferricore)
+    c.max_break_blazegold = cfg_read_i32("justdirethings.tool_max_break_blazegold", c.max_break_blazegold)
+    c.max_break_celestigem = cfg_read_i32("justdirethings.tool_max_break_celestigem", c.max_break_celestigem)
+    c.max_break_eclipsealloy = cfg_read_i32("justdirethings.tool_max_break_eclipsealloy", c.max_break_eclipsealloy)
+    c.gen_t1_fe_per_fuel_tick = cfg_read_i32("justdirethings.generator_t1_fe_per_fuel_tick", c.gen_t1_fe_per_fuel_tick)
+    c.gen_t1_burn_mult = cfg_read_i32("justdirethings.generator_t1_burn_speed_multiplier", c.gen_t1_burn_mult)
+    c.gen_t1_max_fe = cfg_read_i32("justdirethings.generator_t1_max_fe", c.gen_t1_max_fe)
+    c.gen_t1_fe_per_tick = cfg_read_i32("justdirethings.generator_t1_fe_per_tick", c.gen_t1_fe_per_tick)
+    c.gen_fluid_max_fe = cfg_read_i32("justdirethings.generator_fluid_t1_max_fe", c.gen_fluid_max_fe)
+    c.gen_fluid_fe_per_tick = cfg_read_i32("justdirethings.generator_fluid_t1_fe_per_tick", c.gen_fluid_fe_per_tick)
+    c.fuel_t2_fe_per_mb = cfg_read_i32("justdirethings.fuel_tier2_fe_per_mb", c.fuel_t2_fe_per_mb)
+    c.fuel_t3_fe_per_mb = cfg_read_i32("justdirethings.fuel_tier3_fe_per_mb", c.fuel_t3_fe_per_mb)
+    c.fuel_t4_fe_per_mb = cfg_read_i32("justdirethings.fuel_tier4_fe_per_mb", c.fuel_t4_fe_per_mb)
+    c.fuel_canister_min_ticks = cfg_read_i32("justdirethings.fuel_canister_minimum_ticks_consumed", c.fuel_canister_min_ticks)
+    c.fuel_canister_max_fuel = cfg_read_i32("justdirethings.fuel_canister_maximum_fuel", c.fuel_canister_max_fuel)
+    c.energy_tx_max_rf = cfg_read_i32("justdirethings.energy_transmitter_t1_max_rf", c.energy_tx_max_rf)
+    c.energy_tx_rf_per_tick = cfg_read_i32("justdirethings.energy_transmitter_t1_rf_per_tick", c.energy_tx_rf_per_tick)
+    c.energy_tx_loss_bps = cfg_read_i32("justdirethings.energy_transmitter_t1_loss_bps", c.energy_tx_loss_bps)
+    c.pocket_gen_fe_per_fuel_tick = cfg_read_i32("justdirethings.pocket_gen_fe_per_fuel_tick", c.pocket_gen_fe_per_fuel_tick)
+    c.pocket_gen_burn_mult = cfg_read_i32("justdirethings.pocket_gen_burn_speed_multiplier", c.pocket_gen_burn_mult)
+    c.pocket_gen_max_fe = cfg_read_i32("justdirethings.pocket_gen_max_fe", c.pocket_gen_max_fe)
+    c.pocket_gen_fe_per_tick = cfg_read_i32("justdirethings.pocket_gen_fe_per_tick", c.pocket_gen_fe_per_tick)
+    c.portal_gun_v1_rf_cap = cfg_read_i32("justdirethings.portal_gun_v1_rf_capacity", c.portal_gun_v1_rf_cap)
+    c.portal_gun_v1_rf_cost = cfg_read_i32("justdirethings.portal_gun_v1_rf_cost", c.portal_gun_v1_rf_cost)
+    c.portal_gun_v2_rf_cap = cfg_read_i32("justdirethings.portal_gun_v2_rf_capacity", c.portal_gun_v2_rf_cap)
+    c.portal_gun_v2_rf_cost = cfg_read_i32("justdirethings.portal_gun_v2_rf_cost", c.portal_gun_v2_rf_cost)
+    c.time_wand_rf_cap = cfg_read_i32("justdirethings.time_wand_rf_capacity", c.time_wand_rf_cap)
+    c.time_wand_rf_cost = cfg_read_i32("justdirethings.time_wand_rf_cost", c.time_wand_rf_cost)
+    c.time_wand_fluid_cost_tenths = cfg_read_i32("justdirethings.time_wand_fluid_cost_tenths", c.time_wand_fluid_cost_tenths)
+    c.time_wand_max_mult = cfg_read_i32("justdirethings.time_wand_max_multiplier", c.time_wand_max_mult)
+    c.time_wand_fake_player = cfg_read_bool("justdirethings.time_wand_fake_player_allowed", c.time_wand_fake_player)
+    c.poly_wand_fluid_cost = cfg_read_i32("justdirethings.polymorphic_wand_fluid_cost", c.poly_wand_fluid_cost)
+    c.poly_wand_max_fluid = cfg_read_i32("justdirethings.polymorphic_wand_max_fluid", c.poly_wand_max_fluid)
+    c.poly_wand_v2_fe_cost = cfg_read_i32("justdirethings.polymorphic_wand_v2_fe_cost", c.poly_wand_v2_fe_cost)
+    c.poly_wand_v2_fe_cap = cfg_read_i32("justdirethings.polymorphic_wand_v2_fe_capacity", c.poly_wand_v2_fe_cap)
+    c.poly_wand_v2_fluid_cost = cfg_read_i32("justdirethings.polymorphic_wand_v2_fluid_cost", c.poly_wand_v2_fluid_cost)
+    c.poly_wand_v2_max_fluid = cfg_read_i32("justdirethings.polymorphic_wand_v2_max_fluid", c.poly_wand_v2_max_fluid)
+    c.paradox_rf_cap = cfg_read_i32("justdirethings.paradox_rf_capacity", c.paradox_rf_cap)
+    c.paradox_rf_per_block = cfg_read_i32("justdirethings.paradox_rf_per_block", c.paradox_rf_per_block)
+    c.paradox_rf_per_entity = cfg_read_i32("justdirethings.paradox_rf_per_entity", c.paradox_rf_per_entity)
+    c.paradox_fluid_cap = cfg_read_i32("justdirethings.paradox_fluid_capacity", c.paradox_fluid_cap)
+    c.paradox_fluid_per_block = cfg_read_i32("justdirethings.paradox_fluid_per_block", c.paradox_fluid_per_block)
+    c.paradox_fluid_per_entity = cfg_read_i32("justdirethings.paradox_fluid_per_entity", c.paradox_fluid_per_entity)
+    c.paradox_energy_per_block_c = cfg_read_i32("justdirethings.paradox_energy_per_block_c", c.paradox_energy_per_block_c)
+    c.paradox_energy_per_entity_c = cfg_read_i32("justdirethings.paradox_energy_per_entity_c", c.paradox_energy_per_entity_c)
+    c.paradox_energy_max_c = cfg_read_i32("justdirethings.paradox_energy_max_c", c.paradox_energy_max_c)
+    c.paradox_restricted_mobs = cfg_read_bool("justdirethings.paradox_restricted_mobs", c.paradox_restricted_mobs)
+    c.player_accessor_dim_blacklist = cfg_read_bool("justdirethings.player_accessor_dimensional_blacklisting", c.player_accessor_dim_blacklist)
+    c.player_accessor_validation_ticks = cfg_read_i32("justdirethings.player_accessor_validation_time", c.player_accessor_validation_ticks)
+    c.time_crystal_custom_dims = cfg_read_bool("justdirethings.time_crystal_custom_dimensions", c.time_crystal_custom_dims)
+    let mask: u64 = 0u64
+    let ab: u8 = 0u8
+    while ab < 49u8 {
+        let nm: str = ab_name(ab)
+        if cfg_read_bool("justdirethings.ability.${nm}", true) {
+            mask = mask | ab_bit(ab)
+        }
+        ab += 1u8
+    }
+    c.enabled_abilities = mask
+    c.clamped()
+}
+
+/// Persists `JdtConfig` to `marrow.Save`.
+pub fn JdtConfig.save(c: JdtConfig) needs { marrow.Save } {
+    let o: JdtConfig = c.clamped()
+    cfg_write_i32("justdirethings.overlay_x_position", o.overlay_x)
+    cfg_write_i32("justdirethings.overlay_y_position", o.overlay_y)
+    cfg_write_bool("justdirethings.goo_can_die", o.goo_can_die)
+    cfg_write_i32("justdirethings.goo_death_chance_bps", o.goo_death_chance_bps)
+    cfg_write_i32("justdirethings.minimum_machine_tick_speed", o.min_machine_tick_speed)
+    cfg_write_i32("justdirethings.tool_max_break_ferricore", o.max_break_ferricore)
+    cfg_write_i32("justdirethings.tool_max_break_blazegold", o.max_break_blazegold)
+    cfg_write_i32("justdirethings.tool_max_break_celestigem", o.max_break_celestigem)
+    cfg_write_i32("justdirethings.tool_max_break_eclipsealloy", o.max_break_eclipsealloy)
+    cfg_write_i32("justdirethings.generator_t1_fe_per_fuel_tick", o.gen_t1_fe_per_fuel_tick)
+    cfg_write_i32("justdirethings.generator_t1_burn_speed_multiplier", o.gen_t1_burn_mult)
+    cfg_write_i32("justdirethings.generator_t1_max_fe", o.gen_t1_max_fe)
+    cfg_write_i32("justdirethings.generator_t1_fe_per_tick", o.gen_t1_fe_per_tick)
+    cfg_write_i32("justdirethings.generator_fluid_t1_max_fe", o.gen_fluid_max_fe)
+    cfg_write_i32("justdirethings.generator_fluid_t1_fe_per_tick", o.gen_fluid_fe_per_tick)
+    cfg_write_i32("justdirethings.fuel_tier2_fe_per_mb", o.fuel_t2_fe_per_mb)
+    cfg_write_i32("justdirethings.fuel_tier3_fe_per_mb", o.fuel_t3_fe_per_mb)
+    cfg_write_i32("justdirethings.fuel_tier4_fe_per_mb", o.fuel_t4_fe_per_mb)
+    cfg_write_i32("justdirethings.fuel_canister_minimum_ticks_consumed", o.fuel_canister_min_ticks)
+    cfg_write_i32("justdirethings.fuel_canister_maximum_fuel", o.fuel_canister_max_fuel)
+    cfg_write_i32("justdirethings.energy_transmitter_t1_max_rf", o.energy_tx_max_rf)
+    cfg_write_i32("justdirethings.energy_transmitter_t1_rf_per_tick", o.energy_tx_rf_per_tick)
+    cfg_write_i32("justdirethings.energy_transmitter_t1_loss_bps", o.energy_tx_loss_bps)
+    cfg_write_i32("justdirethings.pocket_gen_fe_per_fuel_tick", o.pocket_gen_fe_per_fuel_tick)
+    cfg_write_i32("justdirethings.pocket_gen_burn_speed_multiplier", o.pocket_gen_burn_mult)
+    cfg_write_i32("justdirethings.pocket_gen_max_fe", o.pocket_gen_max_fe)
+    cfg_write_i32("justdirethings.pocket_gen_fe_per_tick", o.pocket_gen_fe_per_tick)
+    cfg_write_i32("justdirethings.portal_gun_v1_rf_capacity", o.portal_gun_v1_rf_cap)
+    cfg_write_i32("justdirethings.portal_gun_v1_rf_cost", o.portal_gun_v1_rf_cost)
+    cfg_write_i32("justdirethings.portal_gun_v2_rf_capacity", o.portal_gun_v2_rf_cap)
+    cfg_write_i32("justdirethings.portal_gun_v2_rf_cost", o.portal_gun_v2_rf_cost)
+    cfg_write_i32("justdirethings.time_wand_rf_capacity", o.time_wand_rf_cap)
+    cfg_write_i32("justdirethings.time_wand_rf_cost", o.time_wand_rf_cost)
+    cfg_write_i32("justdirethings.time_wand_fluid_cost_tenths", o.time_wand_fluid_cost_tenths)
+    cfg_write_i32("justdirethings.time_wand_max_multiplier", o.time_wand_max_mult)
+    cfg_write_bool("justdirethings.time_wand_fake_player_allowed", o.time_wand_fake_player)
+    cfg_write_i32("justdirethings.polymorphic_wand_fluid_cost", o.poly_wand_fluid_cost)
+    cfg_write_i32("justdirethings.polymorphic_wand_max_fluid", o.poly_wand_max_fluid)
+    cfg_write_i32("justdirethings.polymorphic_wand_v2_fe_cost", o.poly_wand_v2_fe_cost)
+    cfg_write_i32("justdirethings.polymorphic_wand_v2_fe_capacity", o.poly_wand_v2_fe_cap)
+    cfg_write_i32("justdirethings.polymorphic_wand_v2_fluid_cost", o.poly_wand_v2_fluid_cost)
+    cfg_write_i32("justdirethings.polymorphic_wand_v2_max_fluid", o.poly_wand_v2_max_fluid)
+    cfg_write_i32("justdirethings.paradox_rf_capacity", o.paradox_rf_cap)
+    cfg_write_i32("justdirethings.paradox_rf_per_block", o.paradox_rf_per_block)
+    cfg_write_i32("justdirethings.paradox_rf_per_entity", o.paradox_rf_per_entity)
+    cfg_write_i32("justdirethings.paradox_fluid_capacity", o.paradox_fluid_cap)
+    cfg_write_i32("justdirethings.paradox_fluid_per_block", o.paradox_fluid_per_block)
+    cfg_write_i32("justdirethings.paradox_fluid_per_entity", o.paradox_fluid_per_entity)
+    cfg_write_i32("justdirethings.paradox_energy_per_block_c", o.paradox_energy_per_block_c)
+    cfg_write_i32("justdirethings.paradox_energy_per_entity_c", o.paradox_energy_per_entity_c)
+    cfg_write_i32("justdirethings.paradox_energy_max_c", o.paradox_energy_max_c)
+    cfg_write_bool("justdirethings.paradox_restricted_mobs", o.paradox_restricted_mobs)
+    cfg_write_bool("justdirethings.player_accessor_dimensional_blacklisting", o.player_accessor_dim_blacklist)
+    cfg_write_i32("justdirethings.player_accessor_validation_time", o.player_accessor_validation_ticks)
+    cfg_write_bool("justdirethings.time_crystal_custom_dimensions", o.time_crystal_custom_dims)
+    let ab: u8 = 0u8
+    while ab < 49u8 {
+        let nm: str = ab_name(ab)
+        cfg_write_bool("justdirethings.ability.${nm}", o.ability_enabled(ab))
+        ab += 1u8
+    }
+}

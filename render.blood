@@ -1,0 +1,278 @@
+namespace justdirethings
+
+// Client-side 3D world rendering (`on_world_render_instanced`, Renderpearl/MRHI only):
+// - Area-affecting machine 3D wireframe boxes (`render_area`)
+// - Active Goo spread progress rings/cages around converting adjacent blocks
+// - Energy Transmitter wireless FE beams
+// - Linked Portal 3D glowing oval/frame (blue/orange V1, green V2)
+// - Time Wand accelerator outline + floating `2x..256x` billboard label
+// - Ore Scanner / Ore X-Ray / Mob Scanner through-wall highlight boxes
+// - Paradox anomaly wireframe sphere/rings.
+
+priv const MAX_LINES: u64 = 4096u64
+priv const MAX_BEAMS: u64 = 256u64
+
+/// Reusable per-frame GPU line/beam/text buffers (zero unbounded allocations).
+pub struct RenderCache {
+    /// Wireframe line segments.
+    pub lines: Vec<marrow.BeamSegment>
+    /// Additive energy beam segments.
+    pub beams: Vec<marrow.BeamSegment>
+    /// Billboard 3D text builder (Time Wand multipliers & Goo progress).
+    pub texts: marrow.WorldTextBuilder
+}
+
+/// Creates an empty `RenderCache`.
+pub fn RenderCache.new() -> RenderCache {
+    RenderCache {
+        lines: Vec.new<marrow.BeamSegment>(),
+        beams: Vec.new<marrow.BeamSegment>(),
+        texts: marrow.WorldTextBuilder.new(),
+    }
+}
+
+/// Converts `0xRRGGBBAA` to little-endian packed `ABGR` expected by `BeamSegment`.
+@budget(max_heap_allocs: 0)
+priv fn rgba_to_abgr(rgba: u32) -> u32 {
+    let r: u32 = (rgba >> 24u32) & 0xFFu32
+    let g: u32 = (rgba >> 16u32) & 0xFFu32
+    let b: u32 = (rgba >> 8u32) & 0xFFu32
+    let a: u32 = rgba & 0xFFu32
+    (a << 24u32) | (b << 16u32) | (g << 8u32) | r
+}
+
+priv fn push_seg(
+    mut out: Vec<marrow.BeamSegment>,
+    cap: u64,
+    x0: f32, y0: f32, z0: f32,
+    x1: f32, y1: f32, z1: f32,
+    col_le: u32,
+    width: f32,
+    flags: u16,
+) {
+    if out.len() >= cap { return }
+    out.push(marrow.BeamSegment {
+        rel_start: [x0, y0, z0],
+        width,
+        rel_end: [x1, y1, z1],
+        glow_or_dash: 0.0f32,
+        rgba_start: col_le,
+        rgba_end: col_le,
+        uv_flags: [flags, 0u16, 0u16, 0u16],
+    })
+}
+
+priv fn emit_box(
+    mut out: Vec<marrow.BeamSegment>,
+    cam: marrow.CameraPose,
+    min_x: f64, min_y: f64, min_z: f64,
+    max_x: f64, max_y: f64, max_z: f64,
+    rgba: u32,
+    width_px: f32,
+    no_depth: bool,
+) {
+    let x0: f32 = (min_x - cam.x).to_f32()
+    let y0: f32 = (min_y - cam.y).to_f32()
+    let z0: f32 = (min_z - cam.z).to_f32()
+    let x1: f32 = (max_x - cam.x).to_f32()
+    let y1: f32 = (max_y - cam.y).to_f32()
+    let z1: f32 = (max_z - cam.z).to_f32()
+    let c: u32 = rgba_to_abgr(rgba)
+    let fl: u16 = marrow.BEAM_PIXEL_WIDTH | (if no_depth { marrow.BEAM_NO_DEPTH } else { 0u16 })
+    // Bottom
+    push_seg(mut out, MAX_LINES, x0, y0, z0, x1, y0, z0, c, width_px, fl)
+    push_seg(mut out, MAX_LINES, x1, y0, z0, x1, y0, z1, c, width_px, fl)
+    push_seg(mut out, MAX_LINES, x1, y0, z1, x0, y0, z1, c, width_px, fl)
+    push_seg(mut out, MAX_LINES, x0, y0, z1, x0, y0, z0, c, width_px, fl)
+    // Top
+    push_seg(mut out, MAX_LINES, x0, y1, z0, x1, y1, z0, c, width_px, fl)
+    push_seg(mut out, MAX_LINES, x1, y1, z0, x1, y1, z1, c, width_px, fl)
+    push_seg(mut out, MAX_LINES, x1, y1, z1, x0, y1, z1, c, width_px, fl)
+    push_seg(mut out, MAX_LINES, x0, y1, z1, x0, y1, z0, c, width_px, fl)
+    // Verticals
+    push_seg(mut out, MAX_LINES, x0, y0, z0, x0, y1, z0, c, width_px, fl)
+    push_seg(mut out, MAX_LINES, x1, y0, z0, x1, y1, z0, c, width_px, fl)
+    push_seg(mut out, MAX_LINES, x1, y0, z1, x1, y1, z1, c, width_px, fl)
+    push_seg(mut out, MAX_LINES, x0, y0, z1, x0, y1, z1, c, width_px, fl)
+}
+
+priv fn emit_portal_ring(mut out: Vec<marrow.BeamSegment>, cam: marrow.CameraPose, p: PortalNode) {
+    let col: u32 = if p.is_advanced {
+        if p.is_primary { 0x33FF_55FFu32 } else { 0x00CC_44FFu32 }
+    } else if p.is_primary {
+        0x22AA_FFFFu32
+    } else {
+        0xFF88_11FFu32
+    }
+    let c: u32 = rgba_to_abgr(col)
+    let fl: u16 = marrow.BEAM_PIXEL_WIDTH
+    let cx: f64 = p.pos.x.to_f64() + 0.5f64 - dir_dx(p.facing).to_f64() * 0.44f64
+    let cy: f64 = p.pos.y.to_f64() + (if p.facing <= 1u8 { 0.5f64 - dir_dy(p.facing).to_f64() * 0.44f64 } else { 1.0f64 })
+    let cz: f64 = p.pos.z.to_f64() + 0.5f64 - dir_dz(p.facing).to_f64() * 0.44f64
+    let segs: u32 = 16u32
+    let tau: f64 = 6.283185307179586f64
+    let ring: u32 = 0u32
+    while ring < 3u32 {
+        let sc: f64 = if ring == 0u32 { 1.0f64 } else if ring == 1u32 { 0.72f64 } else { 0.42f64 }
+        let i: u32 = 0u32
+        while i < segs {
+            let a0: f64 = (i.to_f64() / segs.to_f64()) * tau
+            let a1: f64 = ((i + 1u32).to_f64() / segs.to_f64()) * tau
+            let u0: f64 = std.f64.cos(a0) * 0.46f64 * sc
+            let v0: f64 = std.f64.sin(a0) * (if p.facing <= 1u8 { 0.46f64 } else { 0.92f64 }) * sc
+            let u1: f64 = std.f64.cos(a1) * 0.46f64 * sc
+            let v1: f64 = std.f64.sin(a1) * (if p.facing <= 1u8 { 0.46f64 } else { 0.92f64 }) * sc
+            let (px0, py0, pz0, px1, py1, pz1): (f64, f64, f64, f64, f64, f64) = if p.facing <= 1u8 {
+                (cx + u0, cy, cz + v0, cx + u1, cy, cz + v1)
+            } else if p.facing == DIR_NORTH || p.facing == DIR_SOUTH {
+                (cx + u0, cy + v0, cz, cx + u1, cy + v1, cz)
+            } else {
+                (cx, cy + v0, cz + u0, cx, cy + v1, cz + u1)
+            }
+            push_seg(
+                mut out, MAX_LINES,
+                (px0 - cam.x).to_f32(), (py0 - cam.y).to_f32(), (pz0 - cam.z).to_f32(),
+                (px1 - cam.x).to_f32(), (py1 - cam.y).to_f32(), (pz1 - cam.z).to_f32(),
+                c, if ring == 0u32 { 3.5f32 } else { 2.0f32 }, fl,
+            )
+            i += 1u32
+        }
+        ring += 1u32
+    }
+}
+
+/// Submits all active 3D JDT overlays in `dim`.
+pub fn render_world_overlays(mut rc: RenderCache, snap: ClientRenderSnap, dim: i32) needs { marrow.Gpu } {
+    rc.lines.clear()
+    rc.beams.clear()
+    rc.texts.clear()
+    if snap.areas.is_empty() && snap.goo_faces.is_empty() && snap.portals.is_empty()
+        && snap.accels.is_empty() && snap.beams.is_empty() && snap.highlights.is_empty()
+        && snap.anomalies.is_empty() {
+        return
+    }
+    let cam: marrow.CameraPose = marrow.Gpu.camera_pose()
+    let id_q: [f32; 4] = [0.0f32, 0.0f32, 0.0f32, 1.0f32]
+    let txt_fl: u16 = marrow.WORLD_TEXT_ALIGN_CENTER | marrow.WORLD_TEXT_FLAG_BILLBOARD
+        | marrow.WORLD_TEXT_FLAG_FULLBRIGHT | marrow.WORLD_TEXT_FLAG_SHADOW | marrow.WORLD_TEXT_FLAG_VCENTER
+
+    // 1. Area wireframes.
+    let i: u64 = 0u64
+    while i < snap.areas.len() {
+        let a: ClientAreaBox = snap.areas[i]
+        if a.pos.dim == dim {
+            let (lo, hi): (BlockCoord, BlockCoord) = a.area.bounds(a.pos)
+            emit_box(
+                mut rc.lines, cam,
+                lo.x.to_f64() + 0.01f64, lo.y.to_f64() + 0.01f64, lo.z.to_f64() + 0.01f64,
+                (hi.x + 1i32).to_f64() - 0.01f64, (hi.y + 1i32).to_f64() - 0.01f64, (hi.z + 1i32).to_f64() - 0.01f64,
+                a.rgba, 2.5f32, false,
+            )
+        }
+        i += 1u64
+    }
+
+    // 2. Goo spread progress cages + percentage label.
+    i = 0u64
+    while i < snap.goo_faces.len() {
+        let gf: ClientGooFace = snap.goo_faces[i]
+        if gf.target.dim == dim {
+            let col: u32 = match gf.tier {
+                1u8 => 0x55DD_44FFu32,
+                2u8 => 0xFF77_11FFu32,
+                3u8 => 0x33EE_EEFFu32,
+                _ => 0x8855_FFFFu32,
+            }
+            let frac: f64 = gf.progress.to_f64() / 255.0f64
+            let x: f64 = gf.target.x.to_f64()
+            let y: f64 = gf.target.y.to_f64()
+            let z: f64 = gf.target.z.to_f64()
+            let h: f64 = 0.08f64 + frac * 0.94f64
+            emit_box(mut rc.lines, cam, x - 0.01f64, y - 0.01f64, z - 0.01f64, x + 1.01f64, y + h, z + 1.01f64, col, 2.5f32, false)
+            let pct: u32 = (gf.progress.to_u32() * 100u32) / 255u32
+            let _ = rc.texts.push("${pct}%", [x + 0.5f64, y + 1.25f64, z + 0.5f64], id_q, 0.025f32, col, txt_fl, 15u8, 15u8)
+        }
+        i += 1u64
+    }
+
+    // 3. Portals.
+    i = 0u64
+    while i < snap.portals.len() {
+        if snap.portals[i].pos.dim == dim {
+            emit_portal_ring(mut rc.lines, cam, snap.portals[i])
+        }
+        i += 1u64
+    }
+
+    // 4. Time Wand accelerators.
+    i = 0u64
+    while i < snap.accels.len() {
+        let ac: TimeAccelNode = snap.accels[i]
+        if ac.pos.dim == dim {
+            let x: f64 = ac.pos.x.to_f64()
+            let y: f64 = ac.pos.y.to_f64()
+            let z: f64 = ac.pos.z.to_f64()
+            emit_box(mut rc.lines, cam, x - 0.02f64, y - 0.02f64, z - 0.02f64, x + 1.02f64, y + 1.02f64, z + 1.02f64, 0x33FF_66FFu32, 2.5f32, false)
+            let mult: u32 = 1u32 << (if ac.speed_exp > 8u8 { 8u32 } else { ac.speed_exp.to_u32() })
+            let _ = rc.texts.push("${mult}x", [x + 0.5f64, y + 1.3f64, z + 0.5f64], id_q, 0.032f32, 0x55FF_55FFu32, txt_fl, 15u8, 15u8)
+        }
+        i += 1u64
+    }
+
+    // 5. Energy Transmitter wireless FE beams.
+    let beam_col: u32 = rgba_to_abgr(0xFF22_22FFu32)
+    i = 0u64
+    while i < snap.beams.len() {
+        let bm: EnergyBeamFx = snap.beams[i]
+        if bm.from.dim == dim && bm.to.dim == dim {
+            push_seg(
+                mut rc.beams, MAX_BEAMS,
+                (bm.from.x.to_f64() + 0.5f64 - cam.x).to_f32(),
+                (bm.from.y.to_f64() + 0.5f64 - cam.y).to_f32(),
+                (bm.from.z.to_f64() + 0.5f64 - cam.z).to_f32(),
+                (bm.to.x.to_f64() + 0.5f64 - cam.x).to_f32(),
+                (bm.to.y.to_f64() + 0.5f64 - cam.y).to_f32(),
+                (bm.to.z.to_f64() + 0.5f64 - cam.z).to_f32(),
+                beam_col, 3.0f32, marrow.BEAM_PIXEL_WIDTH,
+            )
+        }
+        i += 1u64
+    }
+
+    // 6. Scanner through-wall highlights.
+    i = 0u64
+    while i < snap.highlights.len() {
+        let hl: ScanHighlight = snap.highlights[i]
+        if hl.pos.dim == dim {
+            let x: f64 = hl.pos.x.to_f64()
+            let y: f64 = hl.pos.y.to_f64()
+            let z: f64 = hl.pos.z.to_f64()
+            emit_box(mut rc.lines, cam, x, y, z, x + 1.0f64, y + 1.0f64, z + 1.0f64, hl.rgba, 2.0f32, true)
+        }
+        i += 1u64
+    }
+
+    // 7. Paradox anomalies.
+    i = 0u64
+    while i < snap.anomalies.len() {
+        let an: ParadoxAnomaly = snap.anomalies[i]
+        if an.pos.dim == dim {
+            let r: f64 = an.radius.to_f64()
+            let cx: f64 = an.pos.x.to_f64() + 0.5f64
+            let cy: f64 = an.pos.y.to_f64() + 0.5f64
+            let cz: f64 = an.pos.z.to_f64() + 0.5f64
+            emit_box(mut rc.lines, cam, cx - r, cy - r, cz - r, cx + r, cy + r, cz + r, 0xAA22_FFFFu32, 3.0f32, false)
+        }
+        i += 1u64
+    }
+
+    if !rc.lines.is_empty() {
+        marrow.Gpu.line_draw(rc.lines.view_of(), false)
+    }
+    if !rc.beams.is_empty() {
+        marrow.Gpu.line_draw(rc.beams.view_of(), false)
+    }
+    if !rc.texts.cmds.is_empty() {
+        let _ = marrow.Gpu.world_text_draw(rc.texts.cmds.view_of(), rc.texts.pool.view_of())
+    }
+}

@@ -1,0 +1,1573 @@
+namespace justdirethings
+
+// Marrow SDK lifecycle hooks for `justdirethings` (27 hooks, matching `marrow.blood`).
+// Live state is boxed behind `std.Box<JdtLiveState>` via `marrow.state_claim` so
+// JVM render/server-thread stack frames stay tiny.
+
+priv const EV_SNEAKING: u32 = 1u32 << 0u32
+priv const EV_OFFHAND: u32 = 1u32 << 1u32
+priv const EV_CREATIVE: u32 = 1u32 << 2u32
+priv const MAX_C2S_PER_TICK: u32 = 32u32
+priv const REACH_SQ: f64 = 64.0f64
+priv const META_SAVE_KEY_STR: str = "justdirethings:meta"
+priv const META_SAVE_MAGIC: u32 = 0x4D54_444Au32
+
+/// Server-side open GUI session for one player (never persisted).
+@derive(Copy, Eq)
+pub struct ServerSession {
+    /// Player entity ID.
+    pub player_id: u32
+    /// Open `SCREEN_*` ID.
+    pub screen_id: u16
+    /// Backing machine coordinate (for `SCREEN_MACHINE`).
+    pub pos: BlockCoord
+    /// Backing player inventory slot (for item-backed screens).
+    pub item_slot: u16
+    /// Server-authoritative carried cursor stack.
+    pub carried: JdtStack
+}
+
+@derive(Copy, Eq)
+priv struct RateEntry {
+    pub player_id: u32
+    pub tick: u64
+    pub count: u32
+}
+
+@derive(Copy, Eq)
+priv struct FlightEntry {
+    pub player_id: u32
+    pub granted: bool
+}
+
+/// Boxed persistent runtime state for `justdirethings`.
+pub struct JdtLiveState {
+    /// True once `on_init` has run.
+    pub initialized: bool
+    /// Active config.
+    pub cfg: JdtConfig
+    /// Authoritative world state (server domain).
+    pub world: JdtWorld
+    /// Registered dynamic `PortBus` endpoints.
+    pub ports: Vec<JdtPortEp>
+    /// Open server-side GUI sessions.
+    pub sessions: Vec<ServerSession>
+    /// Per-player C2S rate limiter.
+    pub rates: Vec<RateEntry>
+    /// Per-player creative-flight grant tracker.
+    pub flights: Vec<FlightEntry>
+    /// Client-side session-only UI & render snapshot.
+    pub ui: ClientUiState
+    /// Reusable 3D render buffers.
+    pub render: RenderCache
+    /// Monotonic server tick counter.
+    pub server_tick: u64
+    /// Monotonic client tick counter.
+    pub client_tick: u64
+    /// Precomputed network channel hash.
+    pub net_ch: u64
+    /// Precomputed S2C network channel hash.
+    pub net_ch_s2c: u64
+    /// Precomputed save blob key hash.
+    pub save_key: u64
+    /// Precomputed metadata-table save blob key hash.
+    pub meta_save_key: u64
+    /// True when `S2C_RENDER_SYNC` should be broadcast on next tick.
+    pub render_dirty: bool
+}
+
+/// Allocates a boxed default `JdtLiveState`.
+pub fn JdtLiveState.new_boxed() -> std.Box<JdtLiveState> {
+    std.Box.new<JdtLiveState>(JdtLiveState {
+        initialized: false,
+        cfg: JdtConfig.default(),
+        world: JdtWorld.new(),
+        ports: Vec.new<JdtPortEp>(),
+        sessions: Vec.new<ServerSession>(),
+        rates: Vec.new<RateEntry>(),
+        flights: Vec.new<FlightEntry>(),
+        ui: ClientUiState.new(),
+        render: RenderCache.new(),
+        server_tick: 0u64,
+        client_tick: 0u64,
+        net_ch: full_hash("justdirethings:c2s"),
+        net_ch_s2c: full_hash("justdirethings:s2c"),
+        save_key: full_hash(JDT_SAVE_KEY),
+        meta_save_key: full_hash(META_SAVE_KEY_STR),
+        render_dirty: true,
+    })
+}
+
+priv fn hk_claim() -> Option<marrow.StateLease<std.Box<JdtLiveState>>> needs { marrow.Core } {
+    marrow.state_claim<std.Box<JdtLiveState>>() { JdtLiveState.new_boxed() }
+}
+
+/// Drops the persistent boxed state (for isolated `SimHost` tests).
+pub fn reset_live_state() needs { marrow.Core } {
+    marrow.state_drop<std.Box<JdtLiveState>>()
+}
+
+priv fn held_slot_for(pid: u32, offhand: bool) -> u16 needs { marrow.WorldRead } {
+    if offhand { return SLOT_OFFHAND }
+    let sel: u32 = marrow.WorldRead.player_selected_slot(pid.to_u64())
+    if sel <= 8u32 { sel.to_u16() } else { 0u16 }
+}
+
+priv fn player_in_reach(pid: u32, pos: BlockCoord) -> bool needs { marrow.WorldRead } {
+    if pid == 0u32 { return false }
+    if marrow.WorldRead.player_dim(pid) != pos.dim { return false }
+    if marrow.WorldRead.player_vitals(pid) is .Some(v) {
+        if v.health <= 0.0f32 { return false }
+    }
+    let pp: marrow.Vec3d = marrow.WorldRead.player_pos(pid)
+    let dx: f64 = pp.x - (pos.x.to_f64() + 0.5f64)
+    let dy: f64 = pp.y - (pos.y.to_f64() + 0.5f64)
+    let dz: f64 = pp.z - (pos.z.to_f64() + 0.5f64)
+    dx * dx + dy * dy + dz * dz <= REACH_SQ
+}
+
+priv fn give_or_drop(pid: u32, st: JdtStack) needs { marrow.WorldRead, marrow.WorldWrite } {
+    if st.is_empty() { return }
+    let ms: u32 = live_max_stack(st.item_hash, st.meta_id)
+    let left: u32 = st.count
+    let sl: u16 = 0u16
+    while sl < 36u16 && left > 0u32 {
+        let cur: JdtStack = stack_from_handle(marrow.WorldRead.player_slot_get(pid, sl))
+        if !cur.is_empty() && cur.item_hash == st.item_hash && cur.meta_id == st.meta_id && cur.count < ms {
+            let space: u32 = ms - cur.count
+            let put: u32 = if left < space { left } else { space }
+            if marrow.WorldWrite.set_player_slot(pid, sl, stack_to_handle(JdtStack { item_hash: st.item_hash, count: cur.count + put, meta_id: st.meta_id })) {
+                left -= put
+            }
+        }
+        sl += 1u16
+    }
+    sl = 0u16
+    while sl < 36u16 && left > 0u32 {
+        let cur: JdtStack = stack_from_handle(marrow.WorldRead.player_slot_get(pid, sl))
+        if cur.is_empty() {
+            let put: u32 = if left < ms { left } else { ms }
+            if marrow.WorldWrite.set_player_slot(pid, sl, stack_to_handle(JdtStack { item_hash: st.item_hash, count: put, meta_id: st.meta_id })) {
+                left -= put
+            }
+        }
+        sl += 1u16
+    }
+    if left > 0u32 {
+        let dim: i32 = marrow.WorldRead.player_dim(pid)
+        let pp: marrow.Vec3d = marrow.WorldRead.player_pos(pid)
+        let rem: JdtStack = JdtStack { item_hash: st.item_hash, count: left, meta_id: st.meta_id }
+        let _ = marrow.WorldWrite.drop_item_ex(dim, pp, marrow.Vec3d { x: 0.0f64, y: 0.1f64, z: 0.0f64 }, stack_to_handle(rem), 0i32)
+    }
+}
+
+priv fn find_session(st: JdtLiveState, pid: u32) -> Option<u64> {
+    let i: u64 = 0u64
+    while i < st.sessions.len() {
+        if st.sessions[i].player_id == pid { return .Some(i) }
+        i += 1u64
+    }
+    .None
+}
+
+priv fn close_session(mut st: JdtLiveState, pid: u32, notify_client: bool) needs { marrow.WorldRead, marrow.WorldWrite, marrow.Net } {
+    let .Some(i) = find_session(st, pid) else { return }
+    let sess: ServerSession = st.sessions[i]
+    let last: u64 = st.sessions.len() - 1u64
+    if i != last { st.sessions[i] = st.sessions[last] }
+    let _ = try { st.sessions.pop()? } catch { NotFound { .. } => sess }
+    if !sess.carried.is_empty() {
+        give_or_drop(pid, sess.carried)
+    }
+    if notify_client {
+        let b: Vec<u8> = encode_s2c_close()
+        let _ = marrow.Net.send_player(pid, st.net_ch_s2c, b.view_of())
+    }
+}
+
+priv fn open_session(mut st: JdtLiveState, pid: u32, screen_id: u16, pos: BlockCoord, item_slot: u16) needs { marrow.WorldRead, marrow.WorldWrite, marrow.Net } {
+    close_session(mut st, pid, false)
+    st.sessions.push(ServerSession { player_id: pid, screen_id, pos, item_slot, carried: JdtStack.empty() })
+    let ob: Vec<u8> = encode_s2c_open(screen_id, pos, item_slot)
+    let _ = marrow.Net.send_player(pid, st.net_ch_s2c, ob.view_of())
+    if screen_id == SCREEN_MACHINE {
+        if st.world.find_machine(pos) is .Some(mi) {
+            let mb: Vec<u8> = encode_s2c_machine(JdtStack.empty(), st.world.machines[mi])
+            let _ = marrow.Net.send_player(pid, st.net_ch_s2c, mb.view_of())
+        }
+    }
+}
+
+priv fn sync_machine_viewers(st: JdtLiveState, pos: BlockCoord) needs { marrow.Net } {
+    let .Some(mi) = st.world.find_machine(pos) else { return }
+    let i: u64 = 0u64
+    while i < st.sessions.len() {
+        let s: ServerSession = st.sessions[i]
+        if s.screen_id == SCREEN_MACHINE && s.pos == pos {
+            let mb: Vec<u8> = encode_s2c_machine(s.carried, st.world.machines[mi])
+            let _ = marrow.Net.send_player(s.player_id, st.net_ch_s2c, mb.view_of())
+        }
+        i += 1u64
+    }
+}
+
+priv fn broadcast_render_sync(st: JdtLiveState) needs { marrow.WorldRead, marrow.Net } {
+    let pkt: Vec<u8> = encode_s2c_render(st.world, st.server_tick)
+    let pids: [u32; 64] = [0u32; 64]
+    let n: u32 = marrow.WorldRead.player_list(mut pids)
+    let lim: u64 = if n > 64u32 { 64u64 } else { n.to_u64() }
+    let i: u64 = 0u64
+    while i < lim {
+        let _ = marrow.Net.send_player(pids[i], st.net_ch_s2c, pkt.view_of())
+        i += 1u64
+    }
+}
+
+priv fn ensure_node_hydrated(mut st: JdtLiveState, pos: BlockCoord, block_hash: u64, state_id_in: u32, pid: u32) needs { marrow.WorldRead, marrow.WorldWrite } {
+    let live_sid: u32 = marrow.WorldRead.get_block(pos.dim, pos.x, pos.y, pos.z)
+    let state_id: u32 = if live_sid != 0u32 { live_sid } else { state_id_in }
+    let bh: u64 = if block_hash != 0u64 { block_hash } else { full_hash(state_base_id(read_state_name(state_id))) }
+    let gt: u8 = goo_tier_from_hash(bh)
+    if gt > 0u8 {
+        if st.world.find_goo(pos).is_none() {
+            let alive: bool = read_state_prop(state_id, "alive") == "true"
+            st.world.goos.push(GooNode.new(pos, gt, alive))
+        }
+        return
+    }
+    if machine_from_hash(bh) is .Some(kind) {
+        let fp: str = read_state_prop(state_id, "facing")
+        let def_f: u8 = if kind == .ItemCollector || kind == .EnergyTransmitter || kind == .ExperienceHolder { DIR_DOWN } else { DIR_NORTH }
+        let facing: u8 = if fp.is_empty() { def_f } else { dir_from_name(fp) }
+        if st.world.find_machine(pos) is .Some(mi) {
+            if !fp.is_empty() && st.world.machines[mi].facing != facing {
+                st.world.machines[mi].facing = facing
+                if kind == .ItemCollector || kind == .ExperienceHolder {
+                    let opp: u8 = dir_opposite(facing)
+                    st.world.machines[mi].area.ox = dir_dx(opp)
+                    st.world.machines[mi].area.oy = dir_dy(opp)
+                    st.world.machines[mi].area.oz = dir_dz(opp)
+                }
+            }
+        } else {
+            let (uhi, ulo): (u64, u64) = if pid != 0u32 { marrow.WorldRead.player_uuid(pid) ?? (0u64, 0u64) } else { (0u64, 0u64) }
+            let m: MachineNode = MachineNode.new(pos, kind, facing, uhi, ulo)
+            portbus_publish_machine(mut st.ports, m, st.cfg)
+            st.world.machines.push(move m)
+        }
+    }
+}
+
+priv fn check_rate(mut st: JdtLiveState, pid: u32) -> bool {
+    let now: u64 = st.server_tick
+    let i: u64 = 0u64
+    while i < st.rates.len() {
+        if st.rates[i].player_id == pid {
+            if st.rates[i].tick != now {
+                st.rates[i].tick = now
+                st.rates[i].count = 1u32
+                return true
+            }
+            if st.rates[i].count >= MAX_C2S_PER_TICK { return false }
+            st.rates[i].count += 1u32
+            return true
+        }
+        i += 1u64
+    }
+    st.rates.push(RateEntry { player_id: pid, tick: now, count: 1u32 })
+    true
+}
+
+priv fn handle_slot_click(mut st: JdtLiveState, pid: u32, zone: u8, slot: u16, button: u8, shift: bool) needs { marrow.WorldRead, marrow.WorldWrite, marrow.Net, marrow.Save } {
+    let .Some(si) = find_session(st, pid) else { return }
+    let sess: ServerSession = st.sessions[si]
+    if sess.screen_id == SCREEN_MACHINE {
+        if !player_in_reach(pid, sess.pos) {
+            close_session(mut st, pid, true)
+            return
+        }
+        let .Some(mi) = st.world.find_machine(sess.pos) else {
+            close_session(mut st, pid, true)
+            return
+        }
+        let kind: MachineKind = st.world.machines[mi].kind
+        let sp: MachineSpec = machine_spec(kind)
+        let carried: JdtStack = sess.carried
+        if zone == 2u8 {
+            // Ghost filter slot (never consumes or duplicates carried stack!).
+            if slot < sp.filter_slots.to_u16() {
+                st.world.machines[mi].filters[slot.to_u64()] = if carried.is_empty() || button == 1u8 {
+                    JdtStack.empty()
+                } else {
+                    JdtStack { item_hash: carried.item_hash, count: 1u32, meta_id: carried.meta_id }
+                }
+                marrow.Save.mark_dirty()
+                sync_machine_viewers(st, sess.pos)
+            }
+            return
+        }
+        if zone == 0u8 {
+            if slot.to_u64() >= st.world.machines[mi].items.len() { return }
+            let cur: JdtStack = st.world.machines[mi].items[slot.to_u64()]
+            if shift {
+                if !cur.is_empty() {
+                    st.world.machines[mi].items[slot.to_u64()] = JdtStack.empty()
+                    give_or_drop(pid, cur)
+                }
+            } else {
+                let ref_s: JdtStack = if !carried.is_empty() { carried } else { cur }
+                let ms: u32 = live_max_stack(ref_s.item_hash, ref_s.meta_id)
+                let allow: bool = carried.is_empty() || machine_accepts_item(kind, carried.item_hash)
+                let (ns, nc): (JdtStack, JdtStack) = apply_slot_click(cur, carried, button, ms, allow)
+                st.world.machines[mi].items[slot.to_u64()] = ns
+                st.sessions[si].carried = nc
+            }
+            marrow.Save.mark_dirty()
+            sync_machine_viewers(st, sess.pos)
+            return
+        }
+        if zone == 1u8 && slot < 36u16 {
+            let cur: JdtStack = stack_from_handle(marrow.WorldRead.player_slot_get(pid, slot))
+            if shift {
+                if !cur.is_empty() && machine_accepts_item(kind, cur.item_hash) && !st.world.machines[mi].items.is_empty() {
+                    let ms: u32 = live_max_stack(cur.item_hash, cur.meta_id)
+                    let moved: i64 = slots_insert(mut st.world.machines[mi].items, cur.item_hash, cur.meta_id, cur.count.to_i64(), ms, true)
+                    if moved > 0i64 {
+                        let rem: u32 = (cur.count.to_i64() - moved).to_u32()
+                        let next_p: JdtStack = if rem == 0u32 { JdtStack.empty() } else { JdtStack { item_hash: cur.item_hash, count: rem, meta_id: cur.meta_id } }
+                        if marrow.WorldWrite.set_player_slot(pid, slot, stack_to_handle(next_p)) {
+                            let _ = slots_insert(mut st.world.machines[mi].items, cur.item_hash, cur.meta_id, moved, ms, false)
+                        }
+                    }
+                }
+            } else {
+                let ref_s: JdtStack = if !carried.is_empty() { carried } else { cur }
+                let ms: u32 = live_max_stack(ref_s.item_hash, ref_s.meta_id)
+                let (ns, nc): (JdtStack, JdtStack) = apply_slot_click(cur, carried, button, ms, true)
+                if marrow.WorldWrite.set_player_slot(pid, slot, stack_to_handle(ns)) {
+                    st.sessions[si].carried = nc
+                }
+            }
+            marrow.Save.mark_dirty()
+            sync_machine_viewers(st, sess.pos)
+        }
+        return
+    }
+
+    // Item-backed screens (Fuel Canister, Pocket Generator, Potion Canister).
+    if sess.screen_id == SCREEN_FUEL_CANISTER || sess.screen_id == SCREEN_POCKET_GEN || sess.screen_id == SCREEN_POTION_CANISTER {
+        // Strict anti-dupe: never allow moving the open backing item itself!
+        if zone == 1u8 && slot == sess.item_slot { return }
+        let host_st: JdtStack = stack_from_handle(marrow.WorldRead.player_slot_get(pid, sess.item_slot))
+        let expect_h: u64 = if sess.screen_id == SCREEN_FUEL_CANISTER { jdt_hash("fuel_canister") }
+            else if sess.screen_id == SCREEN_POCKET_GEN { jdt_hash("pocket_generator") }
+            else { jdt_hash("potion_canister") }
+        if host_st.item_hash != expect_h || host_st.count != 1u32 {
+            close_session(mut st, pid, true)
+            return
+        }
+        let carried: JdtStack = sess.carried
+        if zone == 1u8 && slot < 36u16 {
+            let cur: JdtStack = stack_from_handle(marrow.WorldRead.player_slot_get(pid, slot))
+            if shift && sess.screen_id == SCREEN_FUEL_CANISTER && !cur.is_empty() {
+                if cur.item_hash != full_hash("minecraft:lava_bucket") && cur.item_hash != jdt_hash("fuel_canister") {
+                    let (bt, fm, rem_h): (i32, i32, u64) = fuel_info(cur.item_hash)
+                    if bt > 0i32 && rem_h == 0u64 {
+                        let d: JdtItemData = read_item_data_live(host_st.meta_id)
+                        let used: u32 = 0u32
+                        while used < cur.count && st.cfg.fuel_canister_max_fuel - d.fuel_ticks >= bt {
+                            let _ = fuel_canister_add(mut d, bt, fm, st.cfg.fuel_canister_max_fuel)
+                            used += 1u32
+                        }
+                        if used > 0u32 {
+                            let rem: u32 = cur.count - used
+                            let np: JdtStack = if rem == 0u32 { JdtStack.empty() } else { JdtStack { item_hash: cur.item_hash, count: rem, meta_id: cur.meta_id } }
+                            if marrow.WorldWrite.set_player_slot(pid, slot, stack_to_handle(np)) {
+                                let _ = save_item_to_player_slot(pid, sess.item_slot, host_st, d, st.cfg)
+                            }
+                        }
+                    }
+                }
+            } else {
+                let ref_s: JdtStack = if !carried.is_empty() { carried } else { cur }
+                let ms: u32 = live_max_stack(ref_s.item_hash, ref_s.meta_id)
+                let (ns, nc): (JdtStack, JdtStack) = apply_slot_click(cur, carried, button, ms, true)
+                if marrow.WorldWrite.set_player_slot(pid, slot, stack_to_handle(ns)) {
+                    st.sessions[si].carried = nc
+                }
+            }
+            let cb: Vec<u8> = encode_s2c_carried(st.sessions[si].carried)
+            let _ = marrow.Net.send_player(pid, st.net_ch_s2c, cb.view_of())
+            return
+        }
+        if zone == 0u8 && slot == 0u16 {
+            let d: JdtItemData = read_item_data_live(host_st.meta_id)
+            if sess.screen_id == SCREEN_FUEL_CANISTER && !carried.is_empty() {
+                if carried.item_hash != full_hash("minecraft:lava_bucket") && carried.item_hash != jdt_hash("fuel_canister") {
+                    let (bt, fm, rem_h): (i32, i32, u64) = fuel_info(carried.item_hash)
+                    if bt > 0i32 && rem_h == 0u64 {
+                        let want: u32 = if button == 1u8 { 1u32 } else { carried.count }
+                        let used: u32 = 0u32
+                        while used < want && st.cfg.fuel_canister_max_fuel - d.fuel_ticks >= bt {
+                            let _ = fuel_canister_add(mut d, bt, fm, st.cfg.fuel_canister_max_fuel)
+                            used += 1u32
+                        }
+                        if used > 0u32 && save_item_to_player_slot(pid, sess.item_slot, host_st, d, st.cfg).is_some() {
+                            let rem: u32 = carried.count - used
+                            st.sessions[si].carried = if rem == 0u32 { JdtStack.empty() } else { JdtStack { item_hash: carried.item_hash, count: rem, meta_id: carried.meta_id } }
+                        }
+                    }
+                }
+            } else if sess.screen_id == SCREEN_POCKET_GEN {
+                let allow: bool = carried.is_empty() || (carried.item_hash != jdt_hash("pocket_generator") && machine_accepts_item(.GeneratorT1, carried.item_hash))
+                let ref_s: JdtStack = if !carried.is_empty() { carried } else { d.pg_fuel }
+                let ms: u32 = live_max_stack(ref_s.item_hash, ref_s.meta_id)
+                let (ns, nc): (JdtStack, JdtStack) = apply_slot_click(d.pg_fuel, carried, button, ms, allow)
+                d.pg_fuel = ns
+                if save_item_to_player_slot(pid, sess.item_slot, host_st, d, st.cfg).is_some() {
+                    st.sessions[si].carried = nc
+                }
+            } else if sess.screen_id == SCREEN_POTION_CANISTER && !carried.is_empty() {
+                if carried.item_hash == full_hash("minecraft:potion") && carried.count == 1u32 && POTION_CANISTER_MAX_MB - d.potion_mb >= 250i32 {
+                    if d.potion_mb == 0i32 || d.potion_meta == carried.meta_id {
+                        d.potion_mb += 250i32
+                        d.potion_meta = carried.meta_id
+                        d.potion_rgb = 0x00D0_40FFu32
+                        if save_item_to_player_slot(pid, sess.item_slot, host_st, d, st.cfg).is_some() {
+                            st.sessions[si].carried = JdtStack { item_hash: full_hash("minecraft:glass_bottle"), count: 1u32, meta_id: 0u32 }
+                        }
+                    }
+                }
+            }
+            let cb: Vec<u8> = encode_s2c_carried(st.sessions[si].carried)
+            let _ = marrow.Net.send_player(pid, st.net_ch_s2c, cb.view_of())
+        }
+    }
+}
+
+priv fn handle_c2s(mut st: JdtLiveState, pid: u32, move msg: C2sMsg) needs { marrow.WorldRead, marrow.WorldWrite, marrow.Data, marrow.Net, marrow.Save } {
+    if pid == 0u32 || !check_rate(mut st, pid) { return }
+    match msg {
+        .CloseScreen => { close_session(mut st, pid, false) },
+        .SlotClick { zone, slot, button, shift } => { handle_slot_click(mut st, pid, zone, slot, button, shift) },
+        .MachineSet { pos, field, value } => {
+            if !player_in_reach(pid, pos) { return }
+            let .Some(mi) = st.world.find_machine(pos) else { return }
+            let cfg_m: JdtConfig = st.cfg
+            if apply_machine_setting(mut st.world.machines[mi], field, value, cfg_m) {
+                if field >= MF_AREA_RX && field <= MF_RENDER_AREA { st.render_dirty = true }
+                marrow.Save.mark_dirty()
+                sync_machine_viewers(st, pos)
+            }
+        },
+        .XpAction { pos, mode } => {
+            if !player_in_reach(pid, pos) { return }
+            let .Some(mi) = st.world.find_machine(pos) else { return }
+            if st.world.machines[mi].owner_only {
+                let (hi, lo): (u64, u64) = marrow.WorldRead.player_uuid(pid) ?? (0u64, 0u64)
+                if hi != st.world.machines[mi].owner_hi || lo != st.world.machines[mi].owner_lo { return }
+            }
+            if apply_xp_action(mut st.world.machines[mi], pid, mode) {
+                marrow.Save.mark_dirty()
+                sync_machine_viewers(st, pos)
+            }
+        },
+        .InvHolderAction { pos, mode } => {
+            if !player_in_reach(pid, pos) { return }
+            let .Some(mi) = st.world.find_machine(pos) else { return }
+            if apply_inv_holder_action(mut st.world.machines[mi], pid, mode) {
+                marrow.Save.mark_dirty()
+                sync_machine_viewers(st, pos)
+            }
+        },
+        .ParadoxAction { pos, mode } => {
+            if !player_in_reach(pid, pos) { return }
+            let .Some(mi) = st.world.find_machine(pos) else { return }
+            if st.world.machines[mi].kind != .ParadoxMachine { return }
+            if mode == 0u8 {
+                let cnt: u32 = paradox_take_snapshot(mut st.world.machines[mi])
+                send_actionbar(pid, "Snapshotted ${cnt} ore blocks")
+            } else if mode == 1u8 {
+                st.world.machines[mi].paradox_snap.clear()
+                send_actionbar(pid, "Snapshot cleared")
+            } else {
+                let cfg_pr: JdtConfig = st.cfg
+                let cnt: u32 = paradox_restore_now(mut st.world, mi, cfg_pr)
+                send_actionbar(pid, "Restored ${cnt} blocks")
+                st.render_dirty = true
+            }
+            marrow.Save.mark_dirty()
+            sync_machine_viewers(st, pos)
+        },
+        .KeyAction { mode } => {
+            let sl: u16 = held_slot_for(pid, false)
+            let hs: JdtStack = stack_from_handle(marrow.WorldRead.player_slot_get(pid, sl))
+            let z: BlockCoord = BlockCoord.new(0i32, 0i32, 0i32, 0i32)
+            if mode == 0u8 {
+                if hs.item_hash == jdt_hash("portalgun_v2") {
+                    open_session(mut st, pid, SCREEN_PORTAL_V2, z, sl)
+                } else if item_is_toggleable(hs.item_hash) {
+                    let d: JdtItemData = read_item_data_live(hs.meta_id)
+                    d.enabled = !d.enabled
+                    let _ = save_item_to_player_slot(pid, sl, hs, d, st.cfg)
+                    let pp: marrow.Vec3d = marrow.WorldRead.player_pos(pid)
+                    let bc: BlockCoord = BlockCoord.new(marrow.WorldRead.player_dim(pid), floor_i32(pp.x), floor_i32(pp.y), floor_i32(pp.z))
+                    if d.enabled {
+                        send_actionbar(pid, "Tool Abilities: Enabled")
+                        play_world_sound(bc, "minecraft:block.end_portal_frame.fill", 0.7f32, 1.0f32)
+                    } else {
+                        send_actionbar(pid, "Tool Abilities: Disabled")
+                        play_world_sound(bc, "minecraft:entity.ender_eye.death", 0.7f32, 1.0f32)
+                    }
+                }
+            } else if mode == 1u8 {
+                open_session(mut st, pid, SCREEN_TOOL_SETTINGS, z, sl)
+            } else if mode == 2u8 && hs.item_hash == jdt_hash("portalgun_v2") {
+                open_session(mut st, pid, SCREEN_PORTAL_V2, z, sl)
+            }
+        },
+        .ToolSet { slot, ab, op, value } => {
+            if slot > 40u16 { return }
+            let hs: JdtStack = stack_from_handle(marrow.WorldRead.player_slot_get(pid, slot))
+            if !item_is_toggleable(hs.item_hash) { return }
+            let d: JdtItemData = read_item_data_live(hs.meta_id)
+            if op == 0u8 {
+                d.enabled = !d.enabled
+            } else if op == 1u8 && d.has_ability(hs.item_hash, ab) {
+                d.enabled_ab = d.enabled_ab ^ ab_bit(ab)
+            } else if op == 2u8 && d.has_ability(hs.item_hash, ab) {
+                d.set_ab_value(hs.item_hash, ab, value)
+            } else if op == 3u8 && d.has_ability(hs.item_hash, ab) {
+                d.set_ab_key(hs.item_hash, ab, clamp_i32(value, 0i32, 512i32).to_u16())
+            } else {
+                return
+            }
+            let _ = save_item_to_player_slot(pid, slot, hs, d, st.cfg)
+        },
+        .TriggerAbility { slot, ab } => {
+            if slot > 40u16 { return }
+            let hs: JdtStack = stack_from_handle(marrow.WorldRead.player_slot_get(pid, slot))
+            let cfg_ta: JdtConfig = st.cfg
+            let now_ta: u64 = st.server_tick
+            if execute_active_ability(mut st.world, pid, slot, hs, ab, false, cfg_ta, now_ta) {
+                st.render_dirty = true
+            }
+        },
+        .PortalAction { mode } => {
+            let sl: u16 = held_slot_for(pid, false)
+            let hs: JdtStack = stack_from_handle(marrow.WorldRead.player_slot_get(pid, sl))
+            if hs.item_hash != jdt_hash("portalgun") && hs.item_hash != jdt_hash("portalgun_v2") { return }
+            let creative: bool = match marrow.WorldRead.player_vitals(pid) {
+                .Some(v) => (v.flags & marrow.PLAYER_FLAG_INVULNERABLE) != 0u32,
+                .None => false,
+            }
+            if mode == 0u8 {
+                let cfg_fp: JdtConfig = st.cfg
+                if fire_portal_gun(mut st.world, pid, sl, hs, true, creative, cfg_fp) {
+                    st.render_dirty = true
+                    marrow.Save.mark_dirty()
+                }
+            } else {
+                let d: JdtItemData = read_item_data_live(hs.meta_id)
+                let pp: marrow.Vec3d = marrow.WorldRead.player_pos(pid)
+                let bc: BlockCoord = BlockCoord.new(marrow.WorldRead.player_dim(pid), floor_i32(pp.x), floor_i32(pp.y), floor_i32(pp.z))
+                if clear_portals_for_gun(mut st.world, d.gun_id, bc) {
+                    st.render_dirty = true
+                    marrow.Save.mark_dirty()
+                }
+            }
+        },
+        .PortalFav { op, idx, name } => {
+            let sl: u16 = held_slot_for(pid, false)
+            let hs: JdtStack = stack_from_handle(marrow.WorldRead.player_slot_get(pid, sl))
+            if hs.item_hash != jdt_hash("portalgun_v2") { return }
+            let d: JdtItemData = read_item_data_live(hs.meta_id)
+            if op == 0u8 {
+                if idx >= -1i32 && (idx < 0i32 || idx.to_u64() < d.favorites.len()) {
+                    d.selected_fav = idx
+                }
+            } else if op == 1u8 && d.favorites.len() < MAX_PORTAL_FAVORITES {
+                let pp: marrow.Vec3d = marrow.WorldRead.player_pos(pid)
+                let bc: BlockCoord = BlockCoord.new(marrow.WorldRead.player_dim(pid), floor_i32(pp.x), floor_i32(pp.y), floor_i32(pp.z))
+                d.favorites.push(PortalFavorite { name: name.clone(), pos: bc, facing: DIR_UP })
+                d.selected_fav = (d.favorites.len() - 1u64).to_i32()
+            } else if op == 2u8 && idx >= 0i32 && idx.to_u64() < d.favorites.len() {
+                let ui: u64 = idx.to_u64()
+                let last: u64 = d.favorites.len() - 1u64
+                if ui == last {
+                    let _ = try { d.favorites.pop()? } catch { NotFound { .. } => PortalFavorite { name: "", pos: BlockCoord.new(0i32, 0i32, 0i32, 0i32), facing: DIR_UP } }
+                } else {
+                    let tail_opt: Option<PortalFavorite> = try { .Some(d.favorites.pop()?) } catch { NotFound { .. } => .None }
+                    if tail_opt is .Some(tail) {
+                        let _ = std.mem.replace<PortalFavorite>(mut d.favorites[ui], move tail)
+                    }
+                }
+                if d.selected_fav >= d.favorites.len().to_i32() {
+                    d.selected_fav = d.favorites.len().to_i32() - 1i32
+                }
+            }
+            let _ = save_item_to_player_slot(pid, sl, hs, d, st.cfg)
+        },
+        .CopierMask { mask } => {
+            let sl: u16 = held_slot_for(pid, false)
+            let hs: JdtStack = stack_from_handle(marrow.WorldRead.player_slot_get(pid, sl))
+            if hs.item_hash != jdt_hash("machinesettingscopier") { return }
+            let d: JdtItemData = read_item_data_live(hs.meta_id)
+            d.copied.mask = mask & 0x3Fu8
+            let _ = save_item_to_player_slot(pid, sl, hs, d, st.cfg)
+        },
+    }
+}
+
+priv fn collect_meta_id(mut seen: Vec<u32>, mid: u32) {
+    if mid == 0u32 || mid == marrow.META_ID_INVALID { return }
+    if !seen.contains(mid) { seen.push(mid) }
+}
+
+priv fn save_meta_table(w: JdtWorld, key: u64) needs { marrow.WorldRead, marrow.Save } {
+    let ids: Vec<u32> = Vec.new<u32>()
+    let mi: u64 = 0u64
+    while mi < w.machines.len() {
+        let i: u64 = 0u64
+        while i < w.machines[mi].items.len() {
+            collect_meta_id(mut ids, w.machines[mi].items[i].meta_id)
+            i += 1u64
+        }
+        let f: u64 = 0u64
+        while f < 9u64 {
+            collect_meta_id(mut ids, w.machines[mi].filters[f].meta_id)
+            f += 1u64
+        }
+        mi += 1u64
+    }
+    let b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(256u64)
+    b.push_u32_le(META_SAVE_MAGIC)
+    let entries: Vec<(u32, Vec<u8>)> = Vec.new<(u32, Vec<u8>)>()
+    let k: u64 = 0u64
+    while k < ids.len() {
+        if read_host_mcp1(ids[k]) is .Some(raw) {
+            if raw.len() > 0u64 && raw.len() <= 65535u64 {
+                entries.push((ids[k], move raw))
+            }
+        }
+        k += 1u64
+    }
+    b.push_u32_le(entries.len().to_u32())
+    let e: u64 = 0u64
+    while e < entries.len() {
+        b.push_u32_le(entries[e].0)
+        b.push_u16_le(entries[e].1.len().to_u16())
+        b.push_bytes(entries[e].1.view_of())
+        e += 1u64
+    }
+    let out: Vec<u8> = std.bytes.Bytes.into_vec(move b)
+    let _ = marrow.Save.save_blob(key, out.view_of())
+}
+
+priv fn remap_meta_table(mut w: JdtWorld, key: u64) needs { marrow.Save, marrow.WorldWrite } {
+    let probe: [u8; 1] = [0u8; 1]
+    let total: i64 = marrow.Save.load_blob(key, mut probe)
+    if total <= 8i64 || total > 16777216i64 { return }
+    let buf: Vec<u8> = Vec.filled<u8>(total.to_u64(), 0u8)
+    let got: i64 = marrow.Save.load_blob(key, mut buf.view_of_mut())
+    if got != total { return }
+    let src: [u8] = buf.view_of()
+    let r: ByteReader = ByteReader.new()
+    if r.u32(src) != META_SAVE_MAGIC { return }
+    let cnt: u32 = r.u32(src)
+    if r.bad || cnt > 65536u32 { return }
+    let map: Map<u32, u32> = Map.new<u32, u32>()
+    let i: u32 = 0u32
+    while i < cnt {
+        let old_id: u32 = r.u32(src)
+        let n: u64 = r.u16(src).to_u64()
+        if r.bad || r.off + n > src.len() { return }
+        let raw: [u8] = src[r.off..(r.off + n)]
+        r.off += n
+        let new_id: u32 = marrow.WorldWrite.component_merge(0u32, raw)
+        if new_id != marrow.META_ID_INVALID {
+            map.insert(old_id, new_id)
+        }
+        i += 1u32
+    }
+    let mi: u64 = 0u64
+    while mi < w.machines.len() {
+        let j: u64 = 0u64
+        while j < w.machines[mi].items.len() {
+            let om: u32 = w.machines[mi].items[j].meta_id
+            if om != 0u32 {
+                w.machines[mi].items[j].meta_id = map.lookup(om) ?? 0u32
+            }
+            j += 1u64
+        }
+        let f: u64 = 0u64
+        while f < 9u64 {
+            let om: u32 = w.machines[mi].filters[f].meta_id
+            if om != 0u32 {
+                w.machines[mi].filters[f].meta_id = map.lookup(om) ?? 0u32
+            }
+            f += 1u64
+        }
+        mi += 1u64
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Public Marrow lifecycle hooks (27 total)
+// ---------------------------------------------------------------------------
+
+/// Initializes configuration and logs startup.
+pub fn on_init() needs { marrow.Core, marrow.Save } {
+    let .Some(lease) = hk_claim() else { return }
+    defer marrow.state_release<std.Box<JdtLiveState>>(move lease)
+    let sl: [JdtLiveState] = std.Box.view_of_mut<JdtLiveState>(mut lease.value)
+    sl[0u64].cfg = JdtConfig.load()
+    sl[0u64].initialized = true
+    marrow.Core.log(marrow.LogLevel.Info, "justdirethings: initialized (68 blocks, 11 fluids, 186 items)")
+}
+
+/// Clears transient UI state on shutdown.
+pub fn on_shutdown() needs { marrow.Core } {
+    let .Some(lease) = hk_claim() else { return }
+    defer marrow.state_release<std.Box<JdtLiveState>>(move lease)
+    let sl: [JdtLiveState] = std.Box.view_of_mut<JdtLiveState>(mut lease.value)
+    sl[0u64].ui.reset_screen()
+    sl[0u64].sessions.clear()
+}
+
+/// Reloads configuration from disk.
+pub fn on_config_reload() needs { marrow.Core, marrow.Save } {
+    let .Some(lease) = hk_claim() else { return }
+    defer marrow.state_release<std.Box<JdtLiveState>>(move lease)
+    let sl: [JdtLiveState] = std.Box.view_of_mut<JdtLiveState>(mut lease.value)
+    sl[0u64].cfg = JdtConfig.load()
+}
+
+/// Loads `JDT1` world state and remaps persisted `MCP1` `meta_id`s (clears UI to prevent ghost screens).
+pub fn on_world_load() needs { marrow.Core, marrow.WorldWrite, marrow.Save } {
+    let .Some(lease) = hk_claim() else { return }
+    defer marrow.state_release<std.Box<JdtLiveState>>(move lease)
+    let sl: [JdtLiveState] = std.Box.view_of_mut<JdtLiveState>(mut lease.value)
+    sl[0u64].ui.reset_screen()
+    sl[0u64].ui.render_snap = ClientRenderSnap.new()
+    sl[0u64].sessions.clear()
+    sl[0u64].rates.clear()
+    sl[0u64].flights.clear()
+    portbus_unregister_all(mut sl[0u64].ports)
+    sl[0u64].cfg = JdtConfig.load()
+    sl[0u64].world = JdtWorld.new()
+
+    let probe: [u8; 1] = [0u8; 1]
+    let total: i64 = marrow.Save.load_blob(sl[0u64].save_key, mut probe)
+    if total > 0i64 && total <= 33554432i64 {
+        let buf: Vec<u8> = Vec.filled<u8>(total.to_u64(), 0u8)
+        let got: i64 = marrow.Save.load_blob(sl[0u64].save_key, mut buf.view_of_mut())
+        if got == total {
+            if decode_world(buf.view_of()) is .Some(w) {
+                sl[0u64].world = move w
+                let mk: u64 = sl[0u64].meta_save_key
+                remap_meta_table(mut sl[0u64].world, mk)
+                let cfg_l: JdtConfig = sl[0u64].cfg
+                let eps_l: Vec<JdtPortEp> = std.mem.replace<Vec<JdtPortEp>>(mut sl[0u64].ports, Vec.new<JdtPortEp>())
+                portbus_register_all(mut eps_l, sl[0u64].world, cfg_l)
+                sl[0u64].ports = move eps_l
+            } else {
+                marrow.Core.log(marrow.LogLevel.Warn, "justdirethings: rejected corrupt save blob")
+            }
+        }
+    }
+    sl[0u64].render_dirty = true
+}
+
+/// Saves `JDT1` world state and referenced `MCP1` component patches.
+pub fn on_world_save() needs { marrow.Core, marrow.WorldRead, marrow.Save } {
+    let .Some(lease) = hk_claim() else { return }
+    defer marrow.state_release<std.Box<JdtLiveState>>(move lease)
+    let sl: [JdtLiveState] = std.Box.view_of_mut<JdtLiveState>(mut lease.value)
+    save_meta_table(sl[0u64].world, sl[0u64].meta_save_key)
+    let blob: Vec<u8> = encode_world(sl[0u64].world)
+    let _ = marrow.Save.save_blob(sl[0u64].save_key, blob.view_of())
+}
+
+/// Sends initial 3D render overlay snapshot to a joining player.
+pub fn on_player_join() needs { marrow.Core, marrow.Net } {
+    let .Some(lease) = hk_claim() else { return }
+    defer marrow.state_release<std.Box<JdtLiveState>>(move lease)
+    let sl: [JdtLiveState] = std.Box.view_of_mut<JdtLiveState>(mut lease.value)
+    let pid: u32 = marrow.Core.event_context().player_id
+    if pid != 0u32 {
+        sl[0u64].ui.local_pid = pid
+        let pkt: Vec<u8> = encode_s2c_render(sl[0u64].world, sl[0u64].server_tick)
+        let _ = marrow.Net.send_player(pid, sl[0u64].net_ch_s2c, pkt.view_of())
+    }
+}
+
+/// Refunds any carried cursor stack when a player leaves.
+pub fn on_player_leave() needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite, marrow.Net } {
+    let .Some(lease) = hk_claim() else { return }
+    defer marrow.state_release<std.Box<JdtLiveState>>(move lease)
+    let sl: [JdtLiveState] = std.Box.view_of_mut<JdtLiveState>(mut lease.value)
+    let pid: u32 = marrow.Core.event_context().player_id
+    close_session(mut sl[0u64], pid, false)
+}
+
+/// Records `TotemOfDeathRecall` death coordinate before death drops are scattered.
+pub fn on_player_death(ev: marrow.PlayerDeathEvent) needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite, marrow.Net, marrow.Save } {
+    let .Some(lease) = hk_claim() else { return }
+    defer marrow.state_release<std.Box<JdtLiveState>>(move lease)
+    let sl: [JdtLiveState] = std.Box.view_of_mut<JdtLiveState>(mut lease.value)
+    close_session(mut sl[0u64], ev.player_id, true)
+    let tot_h: u64 = jdt_hash("totem_of_death_recall")
+    let i: u16 = 0u16
+    while i <= 40u16 {
+        let st: JdtStack = stack_from_handle(marrow.WorldRead.player_slot_get(ev.player_id, i))
+        if st.item_hash == tot_h && st.count >= 1u32 {
+            let d: JdtItemData = read_item_data_live(st.meta_id)
+            if !d.has_bound {
+                if marrow.WorldRead.player_uuid(ev.player_id) is .Some((hi, lo)) {
+                    if marrow.WorldWrite.set_player_slot(ev.player_id, i, marrow.stack_handle_empty()) {
+                        sl[0u64].world.pending_recalls.push(PendingDeathRecall {
+                            uuid_hi: hi, uuid_lo: lo,
+                            dim: ev.dim, x: floor_i32(ev.pos.x), y: floor_i32(ev.pos.y), z: floor_i32(ev.pos.z),
+                        })
+                        marrow.Save.mark_dirty()
+                    }
+                }
+                break
+            }
+        }
+        i += 1u16
+    }
+}
+
+/// Grants a bound `TotemOfDeathRecall` after respawning from death.
+pub fn on_player_respawn(ev: marrow.PlayerRespawnEvent) needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite, marrow.Save } {
+    if ev.alive { return }
+    let .Some(lease) = hk_claim() else { return }
+    defer marrow.state_release<std.Box<JdtLiveState>>(move lease)
+    let sl: [JdtLiveState] = std.Box.view_of_mut<JdtLiveState>(mut lease.value)
+    let .Some((hi, lo)) = marrow.WorldRead.player_uuid(ev.player_id) else { return }
+    let i: u64 = 0u64
+    while i < sl[0u64].world.pending_recalls.len() {
+        let pr: PendingDeathRecall = sl[0u64].world.pending_recalls[i]
+        if pr.uuid_hi == hi && pr.uuid_lo == lo {
+            let last: u64 = sl[0u64].world.pending_recalls.len() - 1u64
+            if i != last { sl[0u64].world.pending_recalls[i] = sl[0u64].world.pending_recalls[last] }
+            let _ = try { sl[0u64].world.pending_recalls.pop()? } catch { NotFound { .. } => pr }
+            let d: JdtItemData = JdtItemData.default()
+            d.has_bound = true
+            d.bound_pos = BlockCoord.new(pr.dim, pr.x, pr.y, pr.z)
+            let tot_h: u64 = jdt_hash("totem_of_death_recall")
+            let mid: u32 = intern_item_data_live(tot_h, 0u32, d, sl[0u64].cfg) ?? 0u32
+            give_or_drop(ev.player_id, JdtStack { item_hash: tot_h, count: 1u32, meta_id: mid })
+            marrow.Save.mark_dirty()
+            return
+        }
+        i += 1u64
+    }
+}
+
+/// Handles `Ability.DEATHPROTECTION` on Eclipse Alloy Chestplate during totem check.
+pub fn on_living_death() needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite, marrow.Net } {
+    let .Some(ev) = marrow.WorldRead.living_death_event() else { return }
+    if ev.kind != marrow.LIVING_DEATH_EV_TOTEM_CHECK || ev.player_id == 0u32 { return }
+    let .Some(lease) = hk_claim() else { return }
+    defer marrow.state_release<std.Box<JdtLiveState>>(move lease)
+    let sl: [JdtLiveState] = std.Box.view_of_mut<JdtLiveState>(mut lease.value)
+    let pid: u32 = ev.player_id
+    let chest: JdtStack = stack_from_handle(marrow.WorldRead.player_slot_get(pid, SLOT_CHESTPLATE))
+    if item_tier(chest.item_hash) < 4u8 { return }
+    let d: JdtItemData = read_item_data_live(chest.meta_id)
+    if !d.can_use_ability(chest.item_hash, AB_DEATHPROTECTION, sl[0u64].cfg) { return }
+    if !can_pay_ability(chest, d, AB_DEATHPROTECTION, false, sl[0u64].cfg) { return }
+    let (_au, cu): (u64, u64) = d.ab_timers(AB_DEATHPROTECTION)
+    if cu > sl[0u64].server_tick { return }
+    let p: AbilityParams = item_ability_params(chest.item_hash, AB_DEATHPROTECTION)
+    d.set_ab_timers(chest.item_hash, AB_DEATHPROTECTION, 0u64, sl[0u64].server_tick + p.cooldown_ticks.to_u64())
+    if pay_ability(pid, SLOT_CHESTPLATE, chest, mut d, AB_DEATHPROTECTION, false, sl[0u64].cfg) {
+        marrow.Core.cancel_event()
+        let _ = marrow.WorldWrite.player_set_health(pid, 10.0f32)
+        let _ = marrow.WorldWrite.player_effect(pid.to_u64(), full_hash("minecraft:regeneration"), 200i32, 1u8, false, true)
+        let _ = marrow.WorldWrite.player_effect(pid.to_u64(), full_hash("minecraft:absorption"), 100i32, 1u8, false, true)
+        let pkt: Vec<u8> = encode_s2c_activate(chest.item_hash, chest.meta_id)
+        let _ = marrow.Net.send_player(pid, sl[0u64].net_ch_s2c, pkt.view_of())
+    }
+}
+
+/// Handles `INVULNERABILITY`, `LAVAIMMUNITY`, and `NEGATEFALLDAMAGE` on `HOOK_COMBAT_DAMAGE`.
+pub fn on_combat_damage() needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite } {
+    let ci: marrow.CombatEventInfo = marrow.Core.combat_info()
+    if (ci.flags & marrow.COMBAT_FLAG_ITEM_ENTITY) != 0u32 { return }
+    if (ci.flags & marrow.COMBAT_FLAG_BYPASSES_INVULN) != 0u32 { return }
+    let pid: u32 = (ci.target_id & 0xFFFF_FFFFu64).to_u32()
+    if pid == 0u32 { return }
+    let .Some(lease) = hk_claim() else { return }
+    defer marrow.state_release<std.Box<JdtLiveState>>(move lease)
+    let sl: [JdtLiveState] = std.Box.view_of_mut<JdtLiveState>(mut lease.value)
+    let cfg: JdtConfig = sl[0u64].cfg
+    let now: u64 = sl[0u64].server_tick
+
+    let chest: JdtStack = stack_from_handle(marrow.WorldRead.player_slot_get(pid, SLOT_CHESTPLATE))
+    if item_tier(chest.item_hash) > 0u8 {
+        let cd: JdtItemData = read_item_data_live(chest.meta_id)
+        let (au, _cu): (u64, u64) = cd.ab_timers(AB_INVULNERABILITY)
+        if au > now {
+            marrow.WorldWrite.set_damage_out(0.0f32)
+            marrow.Core.cancel_event()
+            return
+        }
+        if (ci.flags & marrow.COMBAT_FLAG_IS_FIRE) != 0u32
+            && cd.can_use_ability(chest.item_hash, AB_LAVAIMMUNITY, cfg)
+            && can_pay_ability(chest, cd, AB_LAVAIMMUNITY, false, cfg) {
+            let _ = pay_ability(pid, SLOT_CHESTPLATE, chest, mut cd, AB_LAVAIMMUNITY, false, cfg)
+            marrow.WorldWrite.set_damage_out(0.0f32)
+            marrow.Core.cancel_event()
+            return
+        }
+    }
+    if (ci.flags & marrow.COMBAT_FLAG_IS_FALL) != 0u32 {
+        let boots: JdtStack = stack_from_handle(marrow.WorldRead.player_slot_get(pid, SLOT_BOOTS))
+        if item_tier(boots.item_hash) > 0u8 {
+            let bd: JdtItemData = read_item_data_live(boots.meta_id)
+            if bd.can_use_ability(boots.item_hash, AB_NEGATEFALLDAMAGE, cfg)
+                && can_pay_ability(boots, bd, AB_NEGATEFALLDAMAGE, false, cfg) {
+                let _ = pay_ability(pid, SLOT_BOOTS, boots, mut bd, AB_NEGATEFALLDAMAGE, false, cfg)
+                marrow.WorldWrite.set_damage_out(0.0f32)
+                marrow.Core.cancel_event()
+            }
+        }
+    }
+}
+
+/// Runs server-side goo, machine, portal, accelerator, and player-gear ticks.
+pub fn on_server_tick() needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite, marrow.Data, marrow.Net, marrow.Save } {
+    let .Some(lease) = hk_claim() else { return }
+    defer marrow.state_release<std.Box<JdtLiveState>>(move lease)
+    let sl: [JdtLiveState] = std.Box.view_of_mut<JdtLiveState>(mut lease.value)
+    sl[0u64].server_tick += 1u64
+    let now: u64 = sl[0u64].server_tick
+    let cfg_t: JdtConfig = sl[0u64].cfg
+    if tick_world_systems(mut sl[0u64].world, cfg_t, now) {
+        marrow.Save.mark_dirty()
+        sl[0u64].render_dirty = true
+    }
+    // Tick player gear (Pocket Generator + passive armor).
+    let pids: [u32; 64] = [0u32; 64]
+    let pn: u32 = marrow.WorldRead.player_list(mut pids)
+    let lim: u64 = if pn > 64u32 { 64u64 } else { pn.to_u64() }
+    let i: u64 = 0u64
+    while i < lim {
+        let pid: u32 = pids[i]
+        let fi_opt: Option<u64> = .None
+        let k: u64 = 0u64
+        while k < sl[0u64].flights.len() {
+            if sl[0u64].flights[k].player_id == pid {
+                fi_opt = .Some(k)
+                break
+            }
+            k += 1u64
+        }
+        let had: bool = match fi_opt { .Some(fi) => sl[0u64].flights[fi].granted, .None => false }
+        let cur: bool = had
+        tick_player_gear(pid, sl[0u64].cfg, now, mut cur)
+        if cur != had {
+            if fi_opt is .Some(fi) {
+                sl[0u64].flights[fi].granted = cur
+            } else {
+                sl[0u64].flights.push(FlightEntry { player_id: pid, granted: cur })
+            }
+        }
+        i += 1u64
+    }
+    // Sync open machine GUIs every 4 ticks.
+    if (now % 4u64) == 0u64 && !sl[0u64].sessions.is_empty() {
+        let si: u64 = 0u64
+        while si < sl[0u64].sessions.len() {
+            let s: ServerSession = sl[0u64].sessions[si]
+            if s.screen_id == SCREEN_MACHINE {
+                if sl[0u64].world.find_machine(s.pos) is .Some(mi) {
+                    let mb: Vec<u8> = encode_s2c_machine(s.carried, sl[0u64].world.machines[mi])
+                    let _ = marrow.Net.send_player(s.player_id, sl[0u64].net_ch_s2c, mb.view_of())
+                }
+            }
+            si += 1u64
+        }
+    }
+    // Broadcast 3D render overlays when dirty or every 10 ticks.
+    if sl[0u64].render_dirty || (now % 10u64) == 0u64 {
+        sl[0u64].render_dirty = false
+        broadcast_render_sync(sl[0u64])
+    }
+}
+
+/// Registers newly placed goo blocks and machines.
+pub fn on_block_place() needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite, marrow.Save } {
+    let ev: marrow.EventContext = marrow.Core.event_context()
+    let pos: BlockCoord = BlockCoord.new(ev.dim, ev.x, ev.y, ev.z)
+    let .Some(lease) = hk_claim() else { return }
+    defer marrow.state_release<std.Box<JdtLiveState>>(move lease)
+    let sl: [JdtLiveState] = std.Box.view_of_mut<JdtLiveState>(mut lease.value)
+    let sid: u32 = if ev.block_state_id != 0u32 { ev.block_state_id } else { marrow.WorldRead.get_block(pos.dim, pos.x, pos.y, pos.z) }
+    ensure_node_hydrated(mut sl[0u64], pos, ev.block_hash, sid, ev.player_id)
+    marrow.Save.mark_dirty()
+}
+
+/// Drops machine contents atomically, closes viewer sessions, and runs tool mining abilities.
+pub fn on_block_break() needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite, marrow.Net, marrow.Save } {
+    let ev: marrow.EventContext = marrow.Core.event_context()
+    let pos: BlockCoord = BlockCoord.new(ev.dim, ev.x, ev.y, ev.z)
+    let .Some(lease) = hk_claim() else { return }
+    defer marrow.state_release<std.Box<JdtLiveState>>(move lease)
+    let sl: [JdtLiveState] = std.Box.view_of_mut<JdtLiveState>(mut lease.value)
+
+    if sl[0u64].world.remove_goo(pos) {
+        sl[0u64].render_dirty = true
+        marrow.Save.mark_dirty()
+    }
+    sl[0u64].world.remove_soil_bind(pos)
+    if sl[0u64].world.remove_machine(pos) is .Some(m) {
+        portbus_unregister_pos(mut sl[0u64].ports, pos)
+        // Close any viewer screens and refund their carried stacks.
+        let i: u64 = 0u64
+        while i < sl[0u64].sessions.len() {
+            if sl[0u64].sessions[i].screen_id == SCREEN_MACHINE && sl[0u64].sessions[i].pos == pos {
+                let vpid: u32 = sl[0u64].sessions[i].player_id
+                close_session(mut sl[0u64], vpid, true)
+            } else {
+                i += 1u64
+            }
+        }
+        // Drop stored items with full `meta_id` (and XP orbs for ExperienceHolder).
+        let si: u64 = 0u64
+        while si < m.items.len() {
+            let it: JdtStack = m.items[si]
+            if !it.is_empty() {
+                let _ = marrow.WorldWrite.drop_item_ex(pos.dim, pos.center(), marrow.Vec3d { x: 0.0f64, y: 0.1f64, z: 0.0f64 }, stack_to_handle(it), 10i32)
+            }
+            si += 1u64
+        }
+        if m.kind == .ExperienceHolder && m.exp > 0i32 {
+            let _ = marrow.WorldWrite.spawn_xp_orb(pos.dim, pos.center(), m.exp)
+        }
+        sl[0u64].render_dirty = true
+        marrow.Save.mark_dirty()
+        return
+    }
+    if ev.player_id != 0u32 {
+        let creative: bool = (ev.flags & EV_CREATIVE) != 0u32
+        handle_tool_block_break(ev.player_id, pos, ev.face, ev.block_state_id, creative, sl[0u64].cfg)
+    }
+}
+
+/// Handles right-clicking goo blocks (revive), machines (open GUI / wrench / copier / time wand), and JDT hoes.
+pub fn on_block_interact() -> bool needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite, marrow.Data, marrow.Net, marrow.Save } {
+    let ev: marrow.EventContext = marrow.Core.event_context()
+    let pid: u32 = ev.player_id
+    if pid == 0u32 { return false }
+    let pos: BlockCoord = BlockCoord.new(ev.dim, ev.x, ev.y, ev.z)
+    let sneaking: bool = (ev.flags & EV_SNEAKING) != 0u32
+    let offhand: bool = (ev.flags & EV_OFFHAND) != 0u32 || ev.hand == 1u8
+    let creative: bool = (ev.flags & EV_CREATIVE) != 0u32
+    let .Some(lease) = hk_claim() else { return false }
+    defer marrow.state_release<std.Box<JdtLiveState>>(move lease)
+    let sl: [JdtLiveState] = std.Box.view_of_mut<JdtLiveState>(mut lease.value)
+
+    let sid: u32 = if ev.block_state_id != 0u32 { ev.block_state_id } else { marrow.WorldRead.get_block(pos.dim, pos.x, pos.y, pos.z) }
+    ensure_node_hydrated(mut sl[0u64], pos, ev.block_hash, sid, pid)
+    let hslot: u16 = held_slot_for(pid, offhand)
+    let held: JdtStack = stack_from_handle(marrow.WorldRead.player_slot_get(pid, hslot))
+
+    // Tool-first interactions on JDT blocks.
+    if held.item_hash == jdt_hash("ferricore_wrench") {
+        let cfg_w: JdtConfig = sl[0u64].cfg
+        if use_wrench_on_block(mut sl[0u64].world, pid, hslot, held, pos, sneaking, cfg_w) {
+            marrow.Core.cancel_event()
+            marrow.Save.mark_dirty()
+            return true
+        }
+    }
+    if held.item_hash == jdt_hash("machinesettingscopier") {
+        let cfg_c: JdtConfig = sl[0u64].cfg
+        if use_copier_on_block(mut sl[0u64].world, pid, hslot, held, pos, sneaking, cfg_c) {
+            marrow.Core.cancel_event()
+            sl[0u64].render_dirty = true
+            marrow.Save.mark_dirty()
+            return true
+        }
+    }
+    if held.item_hash == jdt_hash("time_wand") {
+        let cfg_tw: JdtConfig = sl[0u64].cfg
+        if use_time_wand_on_block(mut sl[0u64].world, pid, hslot, held, pos, creative, cfg_tw) {
+            marrow.Core.cancel_event()
+            sl[0u64].render_dirty = true
+            marrow.Save.mark_dirty()
+            return true
+        }
+    }
+
+    // Goo revival.
+    if sl[0u64].world.find_goo(pos) is .Some(gi) {
+        let g: GooNode = sl[0u64].world.goos[gi]
+        if !g.alive && !held.is_empty() {
+            let tag_h: u64 = jdt_hash("goo_revive_tier_${g.tier}")
+            let ok: bool = is_goo_revive_item_builtin(g.tier, held.item_hash)
+                || marrow.Data.tag_has(tag_h, resource.key_from_bits(held.item_hash))
+            if ok {
+                if !creative {
+                    let rem: u32 = held.count - 1u32
+                    let next: JdtStack = if rem == 0u32 { JdtStack.empty() } else { JdtStack { item_hash: held.item_hash, count: rem, meta_id: held.meta_id } }
+                    if !marrow.WorldWrite.set_player_slot(pid, hslot, stack_to_handle(next)) { return false }
+                }
+                g.alive = true
+                sl[0u64].world.goos[gi] = g
+                sync_goo_state(g)
+                play_world_sound(pos, "minecraft:block.sculk.spread", 1.0f32, 1.0f32)
+                marrow.Core.cancel_event()
+                sl[0u64].render_dirty = true
+                marrow.Save.mark_dirty()
+                return true
+            }
+        }
+        return false
+    }
+
+    // Open machine GUI (when not sneaking with an item).
+    if sl[0u64].world.find_machine(pos).is_some() {
+        if !sneaking && !offhand {
+            open_session(mut sl[0u64], pid, SCREEN_MACHINE, pos, 0u16)
+            marrow.Core.cancel_event()
+            return true
+        }
+    }
+
+    // JDT hoe tilling -> goosoil_tier1..4.
+    let ht: u8 = item_hoe_tier(held.item_hash)
+    if ht > 0u8 {
+        let d: JdtItemData = read_item_data_live(held.meta_id)
+        if d.enabled && is_tillable_state_name(read_state_name(sid)) && is_air_state(marrow.WorldRead.get_block(pos.dim, pos.x, pos.y + 1i32, pos.z)) {
+            if set_block_by_name(pos, "justdirethings:goosoil_tier${ht}[moisture=0]") {
+                if ht >= 3u8 && d.has_bound {
+                    sl[0u64].world.remove_soil_bind(pos)
+                    sl[0u64].world.soil_binds.push(GooSoilBinding { pos, target: d.bound_pos, face: d.bound_face })
+                }
+                if !creative && item_max_energy(held.item_hash, sl[0u64].cfg) == 0i32 {
+                    let _ = marrow.WorldWrite.damage_player_item(pid, hslot, 1u32)
+                }
+                play_world_sound(pos, "minecraft:item.hoe.till", 1.0f32, 1.0f32)
+                marrow.Core.cancel_event()
+                marrow.Save.mark_dirty()
+                return true
+            }
+        }
+    }
+
+    // Drop Teleport sneak+RMB bind on a container.
+    if sneaking && item_tier(held.item_hash) >= 3u8 {
+        let d: JdtItemData = read_item_data_live(held.meta_id)
+        if d.has_ability(held.item_hash, AB_DROPTELEPORT) {
+            let lbuf: [u8; 32] = [0u8; 32]
+            if marrow.WorldRead.container_info(pos.dim, pos.x, pos.y, pos.z, pid, mut lbuf).is_some() || sl[0u64].world.find_machine(pos).is_some() {
+                d.has_bound = true
+                d.bound_pos = pos
+                d.bound_face = if ev.face <= 5u8 { ev.face } else { DIR_UP }
+                let _ = save_item_to_player_slot(pid, hslot, held, d, sl[0u64].cfg)
+                send_actionbar(pid, "Bound Drop Teleport to [${pos.x}, ${pos.y}, ${pos.z}]")
+                marrow.Core.cancel_event()
+                return true
+            }
+        }
+    }
+    false
+}
+
+/// Handles `BEV_RANDOM_TICK` (goo soil, budding time crystal), `BEV_NEIGHBOR_CHANGED` (goo soil),
+/// and `BEV_ENTITY_INSIDE` (all 5 JDT-fluid `fluiddrop` recipes).
+pub fn on_block_event() needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite } {
+    let .Some(ev) = marrow.WorldWrite.block_event() else { return }
+    let pos: BlockCoord = BlockCoord.new(ev.dim, ev.x, ev.y, ev.z)
+    if ev.kind == marrow.BEV_ENTITY_INSIDE {
+        if (ev.flags & marrow.BEV_FLAG_LIVING) != 0u32 { return }
+        let fk: FluidKind = fluid_from_block_hash(ev.block_hash)
+        if fk != .None && ev.entity_id != 0u64 {
+            let _ = try_fluid_drop(pos, fk, ai.EntityId { bits: ev.entity_id })
+        }
+        return
+    }
+    let .Some(lease) = hk_claim() else { return }
+    defer marrow.state_release<std.Box<JdtLiveState>>(move lease)
+    let sl: [JdtLiveState] = std.Box.view_of_mut<JdtLiveState>(mut lease.value)
+    if ev.kind == marrow.BEV_RANDOM_TICK {
+        if ev.block_hash == jdt_hash("time_crystal_budding_block") {
+            tick_time_crystal_budding(mut sl[0u64].world, pos, ev.state)
+            return
+        }
+        let stier: u8 = goo_soil_tier_from_hash(ev.block_hash)
+        if stier > 0u8 {
+            tick_goo_soil(mut sl[0u64].world, pos, stier, ev.state, true)
+        }
+    } else if ev.kind == marrow.BEV_NEIGHBOR_CHANGED {
+        let stier: u8 = goo_soil_tier_from_hash(ev.block_hash)
+        if stier >= 2u8 {
+            tick_goo_soil(mut sl[0u64].world, pos, stier, ev.state, false)
+        }
+    }
+}
+
+/// Handles `PolymorphicWand` right-click on entities.
+pub fn on_entity_interact() needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite } {
+    let .Some(ev) = marrow.WorldRead.entity_interact_event() else { return }
+    if ev.player_id == 0u32 { return }
+    let slot: u16 = held_slot_for(ev.player_id, ev.hand == 1u8)
+    let held: JdtStack = stack_from_handle(marrow.WorldRead.player_slot_get(ev.player_id, slot))
+    if held.item_hash != jdt_hash("polymorphic_wand") && held.item_hash != jdt_hash("polymorphic_wand_v2") { return }
+    let .Some(lease) = hk_claim() else { return }
+    defer marrow.state_release<std.Box<JdtLiveState>>(move lease)
+    let sl: [JdtLiveState] = std.Box.view_of_mut<JdtLiveState>(mut lease.value)
+    let creative: bool = match marrow.WorldRead.player_vitals(ev.player_id) {
+        .Some(v) => (v.flags & marrow.PLAYER_FLAG_INVULNERABLE) != 0u32,
+        .None => false,
+    }
+    marrow.Core.cancel_event()
+    let cfg_p: JdtConfig = sl[0u64].cfg
+    let _ = use_polymorph_random(mut sl[0u64].world, ev.player_id, slot, held, ev.target_id, creative, cfg_p)
+}
+
+/// Handles in-air and `useOn` item actions (buckets, canisters, wands, portal guns, totem, copier, tool settings).
+pub fn on_item_action() needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite, marrow.Net, marrow.Save } {
+    let ev: marrow.EventContext = marrow.Core.event_context()
+    let pid: u32 = ev.player_id
+    if pid == 0u32 { return }
+    let sneaking: bool = (ev.flags & EV_SNEAKING) != 0u32
+    let offhand: bool = (ev.flags & EV_OFFHAND) != 0u32 || ev.hand == 1u8
+    let creative: bool = (ev.flags & EV_CREATIVE) != 0u32
+    let slot: u16 = held_slot_for(pid, offhand)
+    let held: JdtStack = stack_from_handle(marrow.WorldRead.player_slot_get(pid, slot))
+    if held.is_empty() { return }
+    let h: u64 = held.item_hash
+
+    // Totem of Death Recall finish-use (after holding 20 ticks).
+    if (ev.flags & marrow.EV_FLAG_ITEM_FINISH_USE) != 0u32 {
+        if h == jdt_hash("totem_of_death_recall") {
+            let d: JdtItemData = read_item_data_live(held.meta_id)
+            if d.has_bound {
+                let dst: marrow.Vec3d = marrow.Vec3d { x: d.bound_pos.x.to_f64() + 0.5f64, y: d.bound_pos.y.to_f64(), z: d.bound_pos.z.to_f64() + 0.5f64 }
+                let (_pp, yaw, pitch): (marrow.Vec3d, f32, f32) = marrow.WorldRead.player_pose(pid) ?? (dst, 0.0f32, 0.0f32)
+                if marrow.WorldWrite.player_teleport(pid, d.bound_pos.dim, dst, yaw, pitch) {
+                    if !creative {
+                        let _ = marrow.WorldWrite.set_player_slot(pid, slot, marrow.stack_handle_empty())
+                    }
+                    play_world_sound(d.bound_pos, "minecraft:entity.enderman.teleport", 1.0f32, 1.0f32)
+                }
+            }
+        }
+        return
+    }
+    if (ev.flags & marrow.EV_FLAG_ITEM_SUBEVENT_MASK) != 0u32 { return }
+
+    let .Some(lease) = hk_claim() else { return }
+    defer marrow.state_release<std.Box<JdtLiveState>>(move lease)
+    let sl: [JdtLiveState] = std.Box.view_of_mut<JdtLiveState>(mut lease.value)
+    let z: BlockCoord = BlockCoord.new(0i32, 0i32, 0i32, 0i32)
+
+    // 11 JDT fluid buckets.
+    let bfk: FluidKind = fluid_from_bucket_hash(h)
+    if bfk != .None && bfk != .Water && bfk != .Lava {
+        if use_jdt_bucket(pid, slot, held, bfk, creative) {
+            marrow.Core.cancel_event()
+        }
+        return
+    }
+
+    // Item-backed GUI screens.
+    if h == jdt_hash("fuel_canister") {
+        open_session(mut sl[0u64], pid, SCREEN_FUEL_CANISTER, z, slot)
+        marrow.Core.cancel_event()
+        return
+    }
+    if h == jdt_hash("pocket_generator") {
+        open_session(mut sl[0u64], pid, SCREEN_POCKET_GEN, z, slot)
+        marrow.Core.cancel_event()
+        return
+    }
+    if h == jdt_hash("potion_canister") {
+        open_session(mut sl[0u64], pid, SCREEN_POTION_CANISTER, z, slot)
+        marrow.Core.cancel_event()
+        return
+    }
+    if h == jdt_hash("machinesettingscopier") {
+        open_session(mut sl[0u64], pid, SCREEN_COPIER, z, slot)
+        marrow.Core.cancel_event()
+        return
+    }
+    if h == jdt_hash("ferricore_wrench") && sneaking {
+        let d: JdtItemData = read_item_data_live(held.meta_id)
+        if d.has_bound {
+            d.has_bound = false
+            let _ = save_item_to_player_slot(pid, slot, held, d, sl[0u64].cfg)
+            send_actionbar(pid, "Wrench binding cleared")
+            marrow.Core.cancel_event()
+        }
+        return
+    }
+
+    // Fluid scooping / placing items.
+    if h == jdt_hash("fluid_canister") || h == jdt_hash("time_wand") || h == jdt_hash("polymorphic_wand") || h == jdt_hash("polymorphic_wand_v2") {
+        if use_fluid_item(pid, slot, held, sneaking, creative, sl[0u64].cfg) {
+            marrow.Core.cancel_event()
+            return
+        }
+    }
+
+    // Portal Guns (RMB = secondary portal, sneak+RMB = clear portals; V2 can also scoop portal fluid).
+    if h == jdt_hash("portalgun") || h == jdt_hash("portalgun_v2") {
+        if h == jdt_hash("portalgun_v2") && use_fluid_item(pid, slot, held, sneaking, creative, sl[0u64].cfg) {
+            marrow.Core.cancel_event()
+            return
+        }
+        if sneaking {
+            let d: JdtItemData = read_item_data_live(held.meta_id)
+            let pp: marrow.Vec3d = marrow.WorldRead.player_pos(pid)
+            let bc: BlockCoord = BlockCoord.new(marrow.WorldRead.player_dim(pid), floor_i32(pp.x), floor_i32(pp.y), floor_i32(pp.z))
+            if clear_portals_for_gun(mut sl[0u64].world, d.gun_id, bc) {
+                sl[0u64].render_dirty = true
+                marrow.Save.mark_dirty()
+            }
+        } else {
+            let cfg_pg: JdtConfig = sl[0u64].cfg
+            if fire_portal_gun(mut sl[0u64].world, pid, slot, held, false, creative, cfg_pg) {
+                sl[0u64].render_dirty = true
+                marrow.Save.mark_dirty()
+            }
+        }
+        marrow.Core.cancel_event()
+        return
+    }
+
+    // Sneak+RMB on any toggleable tool/wand opens Tool Settings GUI.
+    if sneaking && item_is_toggleable(h) {
+        open_session(mut sl[0u64], pid, SCREEN_TOOL_SETTINGS, z, slot)
+        marrow.Core.cancel_event()
+        return
+    }
+
+    // Active right-click abilities on wands and tools.
+    let now: u64 = sl[0u64].server_tick
+    let order: [u8; 9] = [AB_ECLIPSEGATE, AB_VOIDSHIFT, AB_AIRBURST, AB_OREXRAY, AB_ORESCANNER, AB_GLOWING, AB_MOBSCANNER, AB_LAWNMOWER, AB_LEAFBREAKER]
+    let i: u64 = 0u64
+    while i < 9u64 {
+        let ab: u8 = order[i]
+        if (item_supported_abilities(h) & ab_bit(ab)) != 0u64 {
+            let cfg_a: JdtConfig = sl[0u64].cfg
+            if execute_active_ability(mut sl[0u64].world, pid, slot, held, ab, creative, cfg_a, now) {
+                sl[0u64].render_dirty = true
+                marrow.Core.cancel_event()
+                return
+            }
+        }
+        i += 1u64
+    }
+}
+
+/// Handles synchronous dynamic `PortBus` requests (item, fluid, energy).
+pub fn on_port_io() needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite, marrow.Save } {
+    let .Some(req) = marrow.WorldWrite.port_io_request() else { return }
+    let .Some(lease) = hk_claim() else {
+        let _ = marrow.port_io_reply_amount(0i64)
+        return
+    }
+    defer marrow.state_release<std.Box<JdtLiveState>>(move lease)
+    let sl: [JdtLiveState] = std.Box.view_of_mut<JdtLiveState>(mut lease.value)
+    let cfg_io: JdtConfig = sl[0u64].cfg
+    if handle_port_io(req, mut sl[0u64].world, cfg_io) {
+        marrow.Save.mark_dirty()
+    }
+}
+
+/// Receives and validates C2S packets.
+pub fn on_net_c2s() needs { marrow.Core, marrow.Net, marrow.WorldRead, marrow.WorldWrite, marrow.Data, marrow.Save } {
+    let .Some(lease) = hk_claim() else { return }
+    defer marrow.state_release<std.Box<JdtLiveState>>(move lease)
+    let sl: [JdtLiveState] = std.Box.view_of_mut<JdtLiveState>(mut lease.value)
+    let buf: [u8; 512] = [0u8; 512]
+    let n: u32 = 0u32
+    while n < 128u32 {
+        let .Some((sender, len)) = marrow.Net.recv(sl[0u64].net_ch, mut buf) else { break }
+        if len.to_u64() <= MAX_C2S_BYTES {
+            if decode_c2s(buf[0u64..len.to_u64()]) is .Some(msg) {
+                handle_c2s(mut sl[0u64], sender, move msg)
+            }
+        }
+        n += 1u32
+    }
+}
+
+/// Receives S2C packets on the client.
+pub fn on_net_s2c() needs { marrow.Core, marrow.Net, marrow.Ui } {
+    let .Some(lease) = hk_claim() else { return }
+    defer marrow.state_release<std.Box<JdtLiveState>>(move lease)
+    let sl: [JdtLiveState] = std.Box.view_of_mut<JdtLiveState>(mut lease.value)
+    let buf: Vec<u8> = Vec.filled<u8>(16384u64, 0u8)
+    let n: u32 = 0u32
+    while n < 64u32 {
+        let .Some((_sender, len)) = marrow.Net.recv(sl[0u64].net_ch_s2c, mut buf.view_of_mut()) else { break }
+        let ulen: u64 = len.to_u64()
+        if ulen >= 1u64 && ulen <= 16384u64 {
+            let src: [u8] = buf[0u64..ulen]
+            let r: ByteReader = ByteReader.new()
+            let tag: u8 = r.u8(src)
+            if tag == S2C_OPEN_SCREEN {
+                let sid: u16 = r.u16(src)
+                let pos: BlockCoord = r.coord(src)
+                let isl: u16 = r.u16(src)
+                if !r.bad {
+                    sl[0u64].ui.active_screen = sid
+                    sl[0u64].ui.machine_pos = pos
+                    sl[0u64].ui.item_slot = isl
+                    sl[0u64].ui.tool_sel_slot = isl
+                    sl[0u64].ui.side_tab = 0u8
+                    sl[0u64].ui.carried = JdtStack.empty()
+                    let _ = marrow.Ui.open_local_screen(sid)
+                }
+            } else if tag == S2C_CLOSE_SCREEN {
+                sl[0u64].ui.reset_screen()
+                let _ = marrow.Ui.close_local_screen()
+            } else if tag == S2C_CARRIED_SYNC {
+                let c: JdtStack = r.stack(src)
+                if !r.bad { sl[0u64].ui.carried = c }
+            } else if tag == S2C_MACHINE_SYNC {
+                let c: JdtStack = r.stack(src)
+                if decode_machine(mut r, src) is .Some(m) {
+                    sl[0u64].ui.carried = c
+                    sl[0u64].ui.machine_snap = .Some(move m)
+                }
+            } else if tag == S2C_RENDER_SYNC {
+                if decode_s2c_render(mut r, src) is .Some(rs) {
+                    sl[0u64].ui.render_snap = move rs
+                }
+            } else if tag == S2C_ITEM_ACTIVATE {
+                let ih: u64 = r.u64(src)
+                let mid: u32 = r.u32(src)
+                if !r.bad { let _ = marrow.Ui.display_item_activation(ih, mid) }
+            }
+        }
+        n += 1u32
+    }
+}
+
+/// Opens the mod configuration screen on `SCREEN_EVENT_OPEN_CONFIG`.
+pub fn on_screen_lifecycle() needs { marrow.Core, marrow.Ui, marrow.Save } {
+    let .Some(ev) = marrow.Ui.screen_event() else { return }
+    if ev.kind != marrow.SCREEN_EVENT_OPEN_CONFIG { return }
+    let target: str = marrow.Core.command_text()
+    let is_self: bool = target.is_empty() || target == JDT_NS || ev.target_mod_hash == full_hash(JDT_NS)
+    if !is_self { return }
+    let .Some(lease) = hk_claim() else { return }
+    defer marrow.state_release<std.Box<JdtLiveState>>(move lease)
+    let sl: [JdtLiveState] = std.Box.view_of_mut<JdtLiveState>(mut lease.value)
+    sl[0u64].cfg = JdtConfig.load()
+    sl[0u64].ui.reset_screen()
+    sl[0u64].ui.active_screen = SCREEN_CONFIG
+    let _ = marrow.Ui.open_local_screen_ex(SCREEN_CONFIG, marrow.SCREEN_FLAG_ALLOW_OVER_MENU)
+}
+
+/// Polls keybinds, Portal Gun LMB, and updates client-side `NIGHTVISION` lightmap.
+pub fn on_client_tick() needs { marrow.Core, marrow.Input, marrow.Ui, marrow.Gpu, marrow.WorldRead, marrow.Net } {
+    let .Some(lease) = hk_claim() else { return }
+    defer marrow.state_release<std.Box<JdtLiveState>>(move lease)
+    let sl: [JdtLiveState] = std.Box.view_of_mut<JdtLiveState>(mut lease.value)
+    sl[0u64].client_tick += 1u64
+    let ev_pid: u32 = marrow.Core.event_context().player_id
+    if ev_pid != 0u32 { sl[0u64].ui.local_pid = ev_pid }
+    let pid: u32 = sl[0u64].ui.local_pid
+    if pid != 0u32 {
+        let helm: JdtStack = stack_from_handle(marrow.WorldRead.player_slot_get(pid, SLOT_HELMET))
+        let want_nv: bool = if item_tier(helm.item_hash) >= 3u8 {
+            let hd: JdtItemData = read_item_data_live(helm.meta_id)
+            hd.can_use_ability(helm.item_hash, AB_NIGHTVISION, sl[0u64].cfg)
+        } else {
+            false
+        }
+        if want_nv != sl[0u64].ui.nv_active {
+            sl[0u64].ui.nv_active = want_nv
+            let _ = marrow.Gpu.set_lightmap_brightness(if want_nv { 1.0f32 } else { 0.0f32 })
+        }
+    }
+    if marrow.Ui.gui_screen_open() { return }
+    let ch: u64 = sl[0u64].net_ch
+    if marrow.Input.keybind_just_pressed(jdt_hash(KB_TOGGLE_TOOL)) {
+        let b: Vec<u8> = encode_c2s(.KeyAction { mode: 0u8 })
+        let _ = marrow.Net.send_server(ch, b.view_of())
+    }
+    if marrow.Input.keybind_just_pressed(jdt_hash(KB_TOOL_UI)) {
+        let b: Vec<u8> = encode_c2s(.KeyAction { mode: 1u8 })
+        let _ = marrow.Net.send_server(ch, b.view_of())
+    }
+    if pid != 0u32 && marrow.Input.action_just_pressed(marrow.ACTION_ATTACK) {
+        let hslot: u16 = held_slot_for(pid, false)
+        let hs: JdtStack = stack_from_handle(marrow.WorldRead.player_slot_get(pid, hslot))
+        if hs.item_hash == jdt_hash("portalgun") || hs.item_hash == jdt_hash("portalgun_v2") {
+            let b: Vec<u8> = encode_c2s(.PortalAction { mode: 0u8 })
+            let _ = marrow.Net.send_server(ch, b.view_of())
+        }
+    }
+}
+
+/// Handles two-step `Escape` while a JDT screen is open.
+pub fn on_input() needs { marrow.Core, marrow.Input, marrow.Ui, marrow.Net } {
+    let .Some(lease) = hk_claim() else { return }
+    defer marrow.state_release<std.Box<JdtLiveState>>(move lease)
+    let sl: [JdtLiveState] = std.Box.view_of_mut<JdtLiveState>(mut lease.value)
+    if sl[0u64].ui.active_screen == 0u16 { return }
+    // GLFW_KEY_ESCAPE = 256.
+    if marrow.Input.key_just_pressed(256u32) {
+        if sl[0u64].ui.text_focused {
+            sl[0u64].ui.text_focused = false
+            marrow.Ui.set_focus(0u64)
+        } else {
+            let b: Vec<u8> = encode_c2s(.CloseScreen)
+            let _ = marrow.Net.send_server(sl[0u64].net_ch, b.view_of())
+            sl[0u64].ui.reset_screen()
+            let _ = marrow.Ui.close_local_screen()
+        }
+    }
+}
+
+/// Emits item tooltips for JDT items.
+pub fn on_item_tooltip() needs { marrow.Core, marrow.Ui, marrow.Input, marrow.WorldRead } {
+    let .Some(ctx) = marrow.Ui.tooltip_context() else { return }
+    let shift: bool = (marrow.Input.mods_mask() & 1u8) != 0u8
+    let cfg: JdtConfig = match hk_claim() {
+        .Some(lease) => {
+            let sl: [JdtLiveState] = std.Box.view_of_mut<JdtLiveState>(mut lease.value)
+            let c: JdtConfig = sl[0u64].cfg
+            marrow.state_release<std.Box<JdtLiveState>>(move lease)
+            c
+        },
+        .None => JdtConfig.default(),
+    }
+    emit_item_tooltip(ctx, cfg, shift)
+}
+
+/// Draws 3D world overlays (area boxes, goo spread, portals, energy beams, time wand labels, scanners).
+pub fn on_world_render_instanced() needs { marrow.Core, marrow.Gpu, marrow.WorldRead } {
+    let .Some(lease) = hk_claim() else { return }
+    defer marrow.state_release<std.Box<JdtLiveState>>(move lease)
+    let sl: [JdtLiveState] = std.Box.view_of_mut<JdtLiveState>(mut lease.value)
+    let pid: u32 = sl[0u64].ui.local_pid
+    let dim: i32 = if pid != 0u32 { marrow.WorldRead.player_dim(pid) } else { 0i32 }
+    let rc: RenderCache = std.mem.replace<RenderCache>(mut sl[0u64].render, RenderCache.new())
+    render_world_overlays(mut rc, sl[0u64].ui.render_snap, dim)
+    sl[0u64].render = move rc
+}
+
+/// Draws active JDT GUI screens and the cooldown HUD overlay.
+pub fn on_hud_2d() needs { marrow.Core, marrow.Ui, marrow.Input, marrow.WorldRead, marrow.Data, marrow.Net, marrow.Save } {
+    let .Some(lease) = hk_claim() else { return }
+    defer marrow.state_release<std.Box<JdtLiveState>>(move lease)
+    let sl: [JdtLiveState] = std.Box.view_of_mut<JdtLiveState>(mut lease.value)
+    let ch: u64 = sl[0u64].net_ch
+    let now: u64 = sl[0u64].server_tick
+    let cfg_h: JdtConfig = sl[0u64].cfg
+    render_hud_2d(mut sl[0u64].ui, mut cfg_h, ch, now)
+    sl[0u64].cfg = cfg_h
+}

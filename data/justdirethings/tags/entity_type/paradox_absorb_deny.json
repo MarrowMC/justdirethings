@@ -1,0 +1,12 @@
+{
+  "values": [
+    {
+      "id": "justdirethings:time_wand_entity",
+      "required": false
+    },
+    {
+      "id": "justdirethings:paradox_entity",
+      "required": false
+    }
+  ]
+}

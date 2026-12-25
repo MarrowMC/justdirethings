@@ -1,0 +1,371 @@
+namespace justdirethings
+
+// Canonical recipe & lookup tables for Just Dire Things (1.6.11):
+// - All 15 `justdirethings:goospread` recipes
+// - All 6 `justdirethings:fluiddrop` recipes
+// - All 9 JDT fuels + vanilla solid fuels (arbitrary modded fuels: GAP-MA-04)
+// - Vanilla + JDT smelting/smoking tables for SMELTER/SMOKER (arbitrary datapack: GAP-ART-06)
+// - Exact `eval_ability_smithing` (151 pairs) & `eval_paxel_smithing` (2 paxels)
+//   ready for `marrow:custom_smithing` (GAP-JDT-02).
+
+/// One `justdirethings:goospread` recipe match result.
+pub struct GooSpreadMatch {
+    /// Output canonical blockstate name (without `[facing=...]` when `has_facing` is true).
+    pub output_state: str
+    /// Whether to append `[facing=<dir>]` when placing the output.
+    pub has_facing: bool
+    /// Base crafting duration in ticks (before `goo_counter_reducer`).
+    pub duration: i32
+    /// Minimum goo tier required (`1..=4`).
+    pub min_tier: u8
+}
+
+/// Matches an adjacent blockstate string against all 15 upstream `goospread` recipes.
+/// `in_charcoal_tag` is `true` when the block is in `#c:storage_blocks/charcoal`.
+pub fn match_goo_spread(input_state: str, goo_tier: u8, in_charcoal_tag: bool) -> Option<GooSpreadMatch> {
+    if goo_tier < 1u8 { return .None }
+    // Tier 1 (3 recipes)
+    if input_state == "minecraft:iron_block" {
+        return .Some(GooSpreadMatch { output_state: "justdirethings:raw_ferricore_ore".clone(), has_facing: true, duration: 2400i32, min_tier: 1u8 })
+    }
+    if input_state == "minecraft:coal_block" || input_state == "justdirethings:charcoal" || in_charcoal_tag {
+        return .Some(GooSpreadMatch { output_state: "justdirethings:raw_coal_t1_ore".clone(), has_facing: true, duration: 2400i32, min_tier: 1u8 })
+    }
+    if goo_tier < 2u8 { return .None }
+    // Tier 2 (3 recipes)
+    if input_state == "minecraft:gold_block" {
+        return .Some(GooSpreadMatch { output_state: "justdirethings:raw_blazegold_ore".clone(), has_facing: true, duration: 2400i32, min_tier: 2u8 })
+    }
+    if input_state == "justdirethings:coalblock_t1" {
+        return .Some(GooSpreadMatch { output_state: "justdirethings:raw_coal_t2_ore".clone(), has_facing: true, duration: 2400i32, min_tier: 2u8 })
+    }
+    if input_state == "justdirethings:unrefined_t2_fluid_block[level=0]" {
+        return .Some(GooSpreadMatch { output_state: "justdirethings:refined_t2_fluid_block[level=0]".clone(), has_facing: false, duration: 2400i32, min_tier: 2u8 })
+    }
+    if goo_tier < 3u8 { return .None }
+    // Tier 3 (4 recipes)
+    if input_state == "minecraft:diamond_block" {
+        return .Some(GooSpreadMatch { output_state: "justdirethings:raw_celestigem_ore".clone(), has_facing: true, duration: 4800i32, min_tier: 3u8 })
+    }
+    if input_state == "justdirethings:coalblock_t2" {
+        return .Some(GooSpreadMatch { output_state: "justdirethings:raw_coal_t3_ore".clone(), has_facing: true, duration: 4800i32, min_tier: 3u8 })
+    }
+    if input_state == "justdirethings:unrefined_t3_fluid_block[level=0]" {
+        return .Some(GooSpreadMatch { output_state: "justdirethings:refined_t3_fluid_block[level=0]".clone(), has_facing: false, duration: 2400i32, min_tier: 3u8 })
+    }
+    if input_state == "justdirethings:unstable_portal_fluid_block[level=0]" {
+        return .Some(GooSpreadMatch { output_state: "justdirethings:portal_fluid_block[level=0]".clone(), has_facing: false, duration: 2400i32, min_tier: 3u8 })
+    }
+    if goo_tier < 4u8 { return .None }
+    // Tier 4 (5 recipes)
+    if input_state == "minecraft:netherite_block" {
+        return .Some(GooSpreadMatch { output_state: "justdirethings:raw_eclipsealloy_ore".clone(), has_facing: true, duration: 4800i32, min_tier: 4u8 })
+    }
+    if input_state == "justdirethings:coalblock_t3" {
+        return .Some(GooSpreadMatch { output_state: "justdirethings:raw_coal_t4_ore".clone(), has_facing: true, duration: 4800i32, min_tier: 4u8 })
+    }
+    if input_state == "justdirethings:unrefined_t4_fluid_block[level=0]" {
+        return .Some(GooSpreadMatch { output_state: "justdirethings:refined_t4_fluid_block[level=0]".clone(), has_facing: false, duration: 2400i32, min_tier: 4u8 })
+    }
+    if input_state == "minecraft:budding_amethyst" || input_state == "justdirethings:time_crystal_block" {
+        return .Some(GooSpreadMatch { output_state: "justdirethings:time_crystal_budding_block[stage=0]".clone(), has_facing: false, duration: 4800i32, min_tier: 4u8 })
+    }
+    .None
+}
+
+/// Returns `true` when `item_hash` can revive an exhausted goo block of `tier` (`1..=4`).
+pub fn is_goo_revive_item_builtin(tier: u8, item_hash: u64) -> bool {
+    match tier {
+        1u8 => item_hash == full_hash("minecraft:sugar") || item_hash == full_hash("minecraft:rotten_flesh"),
+        2u8 => item_hash == full_hash("minecraft:nether_wart") || item_hash == full_hash("minecraft:blaze_powder"),
+        3u8 => item_hash == full_hash("minecraft:chorus_fruit") || item_hash == full_hash("minecraft:ender_pearl"),
+        4u8 => item_hash == full_hash("minecraft:sculk") || item_hash == full_hash("minecraft:sculk_catalyst"),
+        _ => false,
+    }
+}
+
+/// Matches `(source_fluid, catalyst_item_hash)` against all 6 upstream `fluiddrop` recipes.
+pub fn match_fluid_drop(input: FluidKind, catalyst_hash: u64) -> FluidKind {
+    if input == .Water && catalyst_hash == jdt_hash("polymorphic_catalyst") {
+        return .Polymorphic
+    }
+    if input == .Polymorphic {
+        if catalyst_hash == jdt_hash("time_crystal") { return .Time }
+        if catalyst_hash == jdt_hash("coal_t2") { return .UnrefinedT2 }
+        if catalyst_hash == jdt_hash("portal_fluid_catalyst") { return .UnstablePortal }
+    }
+    if input == .RefinedT2 && catalyst_hash == jdt_hash("coal_t3") {
+        return .UnrefinedT3
+    }
+    if input == .RefinedT3 && catalyst_hash == jdt_hash("coal_t4") {
+        return .UnrefinedT4
+    }
+    .None
+}
+
+/// Returns `(burn_ticks, speed_multiplier, remainder_item_hash)` for a solid fuel item.
+/// Returns `(0, 1, 0)` if `item_hash` is not a known fuel.
+/// (Arbitrary third-party/datapack `COOKING_FUEL` items await `GAP-MA-04`.)
+pub fn fuel_info(item_hash: u64) -> (i32, i32, u64) {
+    if item_hash == 0u64 { return (0i32, 1i32, 0u64) }
+    // 9 JDT fuels (exact upstream `furnace_fuels.json` + `Coal_T1..4` multipliers)
+    if item_hash == jdt_hash("coal_t1") { return (4800i32, 2i32, 0u64) }
+    if item_hash == jdt_hash("coal_t2") { return (14400i32, 4i32, 0u64) }
+    if item_hash == jdt_hash("coal_t3") { return (43200i32, 8i32, 0u64) }
+    if item_hash == jdt_hash("coal_t4") { return (129600i32, 16i32, 0u64) }
+    if item_hash == jdt_hash("coalblock_t1") { return (48000i32, 2i32, 0u64) }
+    if item_hash == jdt_hash("coalblock_t2") { return (144000i32, 4i32, 0u64) }
+    if item_hash == jdt_hash("coalblock_t3") { return (432000i32, 8i32, 0u64) }
+    if item_hash == jdt_hash("coalblock_t4") { return (1296000i32, 16i32, 0u64) }
+    if item_hash == jdt_hash("charcoal") { return (16000i32, 1i32, 0u64) }
+    // Vanilla fuels
+    if item_hash == full_hash("minecraft:lava_bucket") { return (20000i32, 1i32, full_hash("minecraft:bucket")) }
+    if item_hash == full_hash("minecraft:coal_block") { return (16000i32, 1i32, 0u64) }
+    if item_hash == full_hash("minecraft:dried_kelp_block") { return (4000i32, 1i32, 0u64) }
+    if item_hash == full_hash("minecraft:blaze_rod") { return (2400i32, 1i32, 0u64) }
+    if item_hash == full_hash("minecraft:coal") || item_hash == full_hash("minecraft:charcoal") { return (1600i32, 1i32, 0u64) }
+    if item_hash == full_hash("minecraft:oak_planks") || item_hash == full_hash("minecraft:spruce_planks")
+        || item_hash == full_hash("minecraft:birch_planks") || item_hash == full_hash("minecraft:jungle_planks")
+        || item_hash == full_hash("minecraft:acacia_planks") || item_hash == full_hash("minecraft:dark_oak_planks")
+        || item_hash == full_hash("minecraft:mangrove_planks") || item_hash == full_hash("minecraft:cherry_planks")
+        || item_hash == full_hash("minecraft:pale_oak_planks") || item_hash == full_hash("minecraft:bamboo_planks")
+        || item_hash == full_hash("minecraft:oak_log") || item_hash == full_hash("minecraft:spruce_log")
+        || item_hash == full_hash("minecraft:birch_log") || item_hash == full_hash("minecraft:jungle_log")
+        || item_hash == full_hash("minecraft:acacia_log") || item_hash == full_hash("minecraft:dark_oak_log")
+        || item_hash == full_hash("minecraft:mangrove_log") || item_hash == full_hash("minecraft:cherry_log")
+        || item_hash == full_hash("minecraft:pale_oak_log") || item_hash == full_hash("minecraft:bamboo_block")
+        || item_hash == full_hash("minecraft:crafting_table") || item_hash == full_hash("minecraft:chest")
+        || item_hash == full_hash("minecraft:barrel") || item_hash == full_hash("minecraft:bookshelf")
+        || item_hash == full_hash("minecraft:ladder") || item_hash == full_hash("minecraft:bow")
+        || item_hash == full_hash("minecraft:crossbow") || item_hash == full_hash("minecraft:fishing_rod") {
+        return (300i32, 1i32, 0u64)
+    }
+    if item_hash == full_hash("minecraft:stick") || item_hash == full_hash("minecraft:bowl")
+        || item_hash == full_hash("minecraft:oak_sapling") || item_hash == full_hash("minecraft:white_wool") {
+        return (100i32, 1i32, 0u64)
+    }
+    if item_hash == full_hash("minecraft:bamboo") || item_hash == full_hash("minecraft:scaffolding") {
+        return (50i32, 1i32, 0u64)
+    }
+    (0i32, 1i32, 0u64)
+}
+
+/// Returns the burn-speed multiplier for JDT coal items/blocks (`0` for non-JDT coal).
+pub fn jdt_coal_multiplier(item_hash: u64) -> i32 {
+    if item_hash == jdt_hash("coal_t1") || item_hash == jdt_hash("coalblock_t1") { 2i32 }
+    else if item_hash == jdt_hash("coal_t2") || item_hash == jdt_hash("coalblock_t2") { 4i32 }
+    else if item_hash == jdt_hash("coal_t3") || item_hash == jdt_hash("coalblock_t3") { 8i32 }
+    else if item_hash == jdt_hash("coal_t4") || item_hash == jdt_hash("coalblock_t4") { 16i32 }
+    else { 0i32 }
+}
+
+/// Returns the smelted output item hash for `Ability.SMELTER` (`0` if none).
+/// (Arbitrary modded/datapack smelting recipes await `GAP-ART-06`.)
+pub fn smelt_output_builtin(item_hash: u64) -> u64 {
+    if item_hash == jdt_hash("raw_ferricore") { return jdt_hash("ferricore_ingot") }
+    if item_hash == jdt_hash("raw_blazegold") { return jdt_hash("blazegold_ingot") }
+    if item_hash == jdt_hash("raw_eclipsealloy") { return jdt_hash("eclipsealloy_ingot") }
+    if item_hash == full_hash("minecraft:raw_iron") || item_hash == full_hash("minecraft:iron_ore") || item_hash == full_hash("minecraft:deepslate_iron_ore") { return full_hash("minecraft:iron_ingot") }
+    if item_hash == full_hash("minecraft:raw_gold") || item_hash == full_hash("minecraft:gold_ore") || item_hash == full_hash("minecraft:deepslate_gold_ore") || item_hash == full_hash("minecraft:nether_gold_ore") { return full_hash("minecraft:gold_ingot") }
+    if item_hash == full_hash("minecraft:raw_copper") || item_hash == full_hash("minecraft:copper_ore") || item_hash == full_hash("minecraft:deepslate_copper_ore") { return full_hash("minecraft:copper_ingot") }
+    if item_hash == full_hash("minecraft:ancient_debris") { return full_hash("minecraft:netherite_scrap") }
+    if item_hash == full_hash("minecraft:cobblestone") { return full_hash("minecraft:stone") }
+    if item_hash == full_hash("minecraft:cobbled_deepslate") { return full_hash("minecraft:deepslate") }
+    if item_hash == full_hash("minecraft:stone") { return full_hash("minecraft:smooth_stone") }
+    if item_hash == full_hash("minecraft:sand") || item_hash == full_hash("minecraft:red_sand") { return full_hash("minecraft:glass") }
+    if item_hash == full_hash("minecraft:clay_ball") { return full_hash("minecraft:brick") }
+    if item_hash == full_hash("minecraft:clay") { return full_hash("minecraft:terracotta") }
+    if item_hash == full_hash("minecraft:netherrack") { return full_hash("minecraft:nether_brick") }
+    if item_hash == full_hash("minecraft:cactus") { return full_hash("minecraft:green_dye") }
+    if item_hash == full_hash("minecraft:wet_sponge") { return full_hash("minecraft:sponge") }
+    if item_hash == full_hash("minecraft:oak_log") || item_hash == full_hash("minecraft:spruce_log")
+        || item_hash == full_hash("minecraft:birch_log") || item_hash == full_hash("minecraft:jungle_log")
+        || item_hash == full_hash("minecraft:acacia_log") || item_hash == full_hash("minecraft:dark_oak_log")
+        || item_hash == full_hash("minecraft:mangrove_log") || item_hash == full_hash("minecraft:cherry_log")
+        || item_hash == full_hash("minecraft:pale_oak_log") {
+        return full_hash("minecraft:charcoal")
+    }
+    0u64
+}
+
+/// Returns the smoked output item hash for `Ability.SMOKER` (`0` if none).
+/// (Arbitrary modded/datapack smoking recipes await `GAP-ART-06`.)
+pub fn smoke_output_builtin(item_hash: u64) -> u64 {
+    if item_hash == full_hash("minecraft:beef") { return full_hash("minecraft:cooked_beef") }
+    if item_hash == full_hash("minecraft:porkchop") { return full_hash("minecraft:cooked_porkchop") }
+    if item_hash == full_hash("minecraft:chicken") { return full_hash("minecraft:cooked_chicken") }
+    if item_hash == full_hash("minecraft:mutton") { return full_hash("minecraft:cooked_mutton") }
+    if item_hash == full_hash("minecraft:rabbit") { return full_hash("minecraft:cooked_rabbit") }
+    if item_hash == full_hash("minecraft:cod") { return full_hash("minecraft:cooked_cod") }
+    if item_hash == full_hash("minecraft:salmon") { return full_hash("minecraft:cooked_salmon") }
+    if item_hash == full_hash("minecraft:potato") { return full_hash("minecraft:baked_potato") }
+    if item_hash == full_hash("minecraft:kelp") { return full_hash("minecraft:dried_kelp") }
+    0u64
+}
+
+/// Evaluates a `justdirethings:ability` smithing recipe (template must be empty).
+/// Returns the updated `installed_abilities` and `enabled_abilities` masks, or `.None`
+/// if unsupported, already installed, or disabled in config. Ready for `GAP-JDT-02`.
+pub fn eval_ability_smithing(
+    template_hash: u64,
+    base_hash: u64,
+    addition_hash: u64,
+    installed_mask: u64,
+    enabled_mask: u64,
+    cfg: JdtConfig,
+) -> Option<(u64, u64)> {
+    if template_hash != 0u64 { return .None }
+    let .Some(ab) = ab_from_upgrade_hash(addition_hash) else { return .None }
+    if !cfg.ability_enabled(ab) { return .None }
+    let bit: u64 = ab_bit(ab)
+    let sup: u64 = item_supported_abilities(base_hash)
+    if (sup & bit) == 0u64 { return .None }
+    if (installed_mask & bit) != 0u64 { return .None }
+    .Some((installed_mask | bit, enabled_mask | bit))
+}
+
+/// Evaluates a `justdirethings:paxel` smithing recipe (`pickaxe` + `axe` + `shovel`).
+/// Returns `(result_item_hash, merged_installed, merged_enabled, merged_fe)`.
+/// Ready for `GAP-JDT-02` (enchantment merging runs on the `MCP1` patch when wired).
+pub fn eval_paxel_smithing(
+    template_hash: u64,
+    base_hash: u64,
+    addition_hash: u64,
+    inst_a: u64,
+    inst_b: u64,
+    inst_c: u64,
+    en_a: u64,
+    en_b: u64,
+    en_c: u64,
+    fe_a: i32,
+    fe_b: i32,
+    fe_c: i32,
+) -> Option<(u64, u64, u64, i32)> {
+    let out_h: u64 = if template_hash == jdt_hash("celestigem_pickaxe")
+        && base_hash == jdt_hash("celestigem_axe")
+        && addition_hash == jdt_hash("celestigem_shovel") {
+        jdt_hash("celestigem_paxel")
+    } else if template_hash == jdt_hash("eclipsealloy_pickaxe")
+        && base_hash == jdt_hash("eclipsealloy_axe")
+        && addition_hash == jdt_hash("eclipsealloy_shovel") {
+        jdt_hash("eclipsealloy_paxel")
+    } else {
+        return .None
+    }
+    let cap: i32 = if out_h == jdt_hash("eclipsealloy_paxel") { FE_CAP_ECLIPSE } else { FE_CAP_CELESTIGEM }
+    let sup: u64 = item_supported_abilities(out_h)
+    let inst: u64 = (inst_a | inst_b | inst_c) & sup
+    let en: u64 = (en_a | en_b | en_c) & inst
+    let sum_fe: i64 = clamp_i32(fe_a, 0i32, cap).to_i64()
+        + clamp_i32(fe_b, 0i32, cap).to_i64()
+        + clamp_i32(fe_c, 0i32, cap).to_i64()
+    let fe: i32 = clamp_i64(sum_fe, 0i64, cap.to_i64()).to_i32()
+    .Some((out_h, inst, en, fe))
+}
+
+/// Returns a deterministic peaceful or hostile mob registry ID for `PolymorphicWand` (T1).
+pub fn polymorph_pick_mob(peaceful: bool, roll: u64) -> str {
+    if peaceful {
+        let idx: u64 = roll % 16u64
+        return match idx {
+            0u64 => "minecraft:sheep",
+            1u64 => "minecraft:pig",
+            2u64 => "minecraft:cow",
+            3u64 => "minecraft:chicken",
+            4u64 => "minecraft:rabbit",
+            5u64 => "minecraft:wolf",
+            6u64 => "minecraft:cat",
+            7u64 => "minecraft:fox",
+            8u64 => "minecraft:goat",
+            9u64 => "minecraft:bee",
+            10u64 => "minecraft:frog",
+            11u64 => "minecraft:horse",
+            12u64 => "minecraft:llama",
+            13u64 => "minecraft:mooshroom",
+            14u64 => "minecraft:turtle",
+            _ => "minecraft:parrot",
+        }
+    }
+    let idx: u64 = roll % 12u64
+    match idx {
+        0u64 => "minecraft:zombie",
+        1u64 => "minecraft:skeleton",
+        2u64 => "minecraft:creeper",
+        3u64 => "minecraft:spider",
+        4u64 => "minecraft:enderman",
+        5u64 => "minecraft:witch",
+        6u64 => "minecraft:slime",
+        7u64 => "minecraft:husk",
+        8u64 => "minecraft:stray",
+        9u64 => "minecraft:blaze",
+        10u64 => "minecraft:silverfish",
+        _ => "minecraft:pillager",
+    }
+}
+
+/// Returns `true` when `type_hash` is in the built-in `polymorphic_peaceful` set.
+pub fn is_polymorph_peaceful_builtin(h: u64) -> bool {
+    h == full_hash("minecraft:sheep") || h == full_hash("minecraft:pig") || h == full_hash("minecraft:cow")
+        || h == full_hash("minecraft:mooshroom") || h == full_hash("minecraft:chicken") || h == full_hash("minecraft:bat")
+        || h == full_hash("minecraft:villager") || h == full_hash("minecraft:squid") || h == full_hash("minecraft:ocelot")
+        || h == full_hash("minecraft:wolf") || h == full_hash("minecraft:horse") || h == full_hash("minecraft:rabbit")
+        || h == full_hash("minecraft:donkey") || h == full_hash("minecraft:mule") || h == full_hash("minecraft:polar_bear")
+        || h == full_hash("minecraft:llama") || h == full_hash("minecraft:parrot") || h == full_hash("minecraft:turtle")
+        || h == full_hash("minecraft:cat") || h == full_hash("minecraft:fox") || h == full_hash("minecraft:panda")
+        || h == full_hash("minecraft:goat") || h == full_hash("minecraft:bee") || h == full_hash("minecraft:frog")
+        || h == full_hash("minecraft:camel") || h == full_hash("minecraft:axolotl") || h == full_hash("minecraft:strider")
+}
+
+/// Returns `true` when `type_hash` is in the built-in `polymorphic_hostile` set.
+pub fn is_polymorph_hostile_builtin(h: u64) -> bool {
+    h == full_hash("minecraft:zombie") || h == full_hash("minecraft:skeleton") || h == full_hash("minecraft:creeper")
+        || h == full_hash("minecraft:spider") || h == full_hash("minecraft:enderman") || h == full_hash("minecraft:silverfish")
+        || h == full_hash("minecraft:zombified_piglin") || h == full_hash("minecraft:piglin") || h == full_hash("minecraft:blaze")
+        || h == full_hash("minecraft:slime") || h == full_hash("minecraft:witch") || h == full_hash("minecraft:endermite")
+        || h == full_hash("minecraft:stray") || h == full_hash("minecraft:wither_skeleton") || h == full_hash("minecraft:husk")
+        || h == full_hash("minecraft:drowned") || h == full_hash("minecraft:phantom") || h == full_hash("minecraft:pillager")
+        || h == full_hash("minecraft:vindicator") || h == full_hash("minecraft:evoker") || h == full_hash("minecraft:shulker")
+}
+
+/// Returns `true` if `state_name` is a known vanilla/JDT ore eligible for `paradox_allow` and `oreminer`.
+pub fn is_ore_state_name(s: str) -> bool {
+    s.contains("_ore") || s == "minecraft:ancient_debris"
+}
+
+/// Returns `true` if `state_name` is denied by `swapper_deny` / `eclipsegate_deny`.
+pub fn is_protected_state_name(s: str) -> bool {
+    s == "minecraft:bedrock" || s == "minecraft:barrier" || s == "minecraft:end_portal"
+        || s.starts_with("minecraft:end_portal_frame") || s == "minecraft:end_gateway"
+        || s.starts_with("minecraft:nether_portal") || s.starts_with("minecraft:piston_head")
+        || s.starts_with("minecraft:moving_piston") || s.starts_with("minecraft:command_block")
+        || s.starts_with("minecraft:structure_block") || s.starts_with("minecraft:jigsaw")
+        || s.starts_with("minecraft:reinforced_deepslate") || s.contains("_bed[")
+        || s.contains("_door[") || s == "justdirethings:eclipsegateblock"
+}
+
+/// Returns `true` if `state_name` is a tillable block for JDT hoes -> `goosoil_tier1..4`.
+pub fn is_tillable_state_name(s: str) -> bool {
+    s == "minecraft:dirt" || s.starts_with("minecraft:grass_block")
+        || s == "minecraft:dirt_path" || s == "minecraft:coarse_dirt"
+        || s == "minecraft:rooted_dirt" || s.starts_with("minecraft:farmland")
+}
+
+/// Returns `true` if `state_name` is a lawnmowerable vegetation block.
+pub fn is_lawnmower_state_name(s: str) -> bool {
+    s == "minecraft:short_grass" || s.starts_with("minecraft:tall_grass")
+        || s == "minecraft:fern" || s.starts_with("minecraft:large_fern")
+        || s == "minecraft:dead_bush" || s.starts_with("minecraft:sweet_berry_bush")
+        || s.starts_with("minecraft:leaf_litter") || s == "minecraft:bush"
+        || s == "minecraft:short_dry_grass" || s == "minecraft:tall_dry_grass"
+        || s == "minecraft:firefly_bush" || s == "minecraft:dandelion"
+        || s == "minecraft:poppy" || s == "minecraft:blue_orchid"
+        || s == "minecraft:allium" || s == "minecraft:azure_bluet"
+        || s.contains("_tulip") || s == "minecraft:oxeye_daisy"
+        || s == "minecraft:cornflower" || s == "minecraft:lily_of_the_valley"
+}
+
+/// Returns `true` if `state_name` is a falling block cleared by `SKYSWEEPER`.
+pub fn is_skysweeper_state_name(s: str) -> bool {
+    s == "minecraft:sand" || s == "minecraft:red_sand" || s == "minecraft:gravel"
+        || s.ends_with("_concrete_powder")
+}

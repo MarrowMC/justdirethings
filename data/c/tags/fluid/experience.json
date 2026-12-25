@@ -1,0 +1,9 @@
+{
+  "values": [
+    "justdirethings:xp_fluid_source",
+    {
+      "id": "justdirethings:xp_fluid_flowing",
+      "required": false
+    }
+  ]
+}

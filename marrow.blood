@@ -1,0 +1,59 @@
+// Unofficial Marrow port of Direwolf20-MC/JustDireThings (MIT, 1.6.11).
+// Not made by, endorsed by, or affiliated with Direwolf20 or upstream contributors.
+Mod {
+    id: "justdirethings"
+    name: "Just Dire Things (Unofficial Marrow Port)"
+    version: "0.0.1"
+    side: .Both
+    sdk: "^0.3.8"
+    mc: ["26.4.1"]
+    license: "MIT"
+    description: "Tiered goo progression, 11 custom fluids, T1 and T2 automation machines, wireless energy, generators, portals, wands, canisters, and upgradeable Ferricore, Blazegold, Celestigem, and Eclipse Alloy gear. Unofficial Marrow port of Just Dire Things."
+    icon: "assets/justdirethings/icon.png"
+    homepage: "https://github.com/MarrowMC/justdirethings"
+    issues: "https://github.com/MarrowMC/justdirethings/issues"
+    repo: "https://github.com/MarrowMC/justdirethings"
+    authors: ["MarrowMC"]
+    contributors: [
+        Credit { name: "MarrowMC (unofficial port)", role: "Author", homepage: "https://github.com/MarrowMC/justdirethings" },
+        Credit { name: "Direwolf20 (upstream author)", role: "Author", homepage: "https://github.com/Direwolf20-MC/JustDireThings" },
+    ]
+    links: [
+        Link { key: "modmenu.source", url: "https://github.com/MarrowMC/justdirethings" },
+        Link { key: "upstream", url: "https://github.com/Direwolf20-MC/JustDireThings" },
+        Link { key: "modmenu.curseforge", url: "https://www.curseforge.com/minecraft/mc-mods/just-dire-things" },
+    ]
+    has_config_screen: true
+    namespaces: ["justdirethings"]
+    caps: [.Machine, .Render, .WorldRead, .WorldWrite, .Input, .Hud, .Assets, .Net, .Save]
+    hooks: [
+        .Init,
+        .Shutdown,
+        .ClientTick,
+        .ServerTick,
+        .Input,
+        .PlayerJoin,
+        .PlayerLeave,
+        .PlayerDeath,
+        .PlayerRespawn,
+        .LivingDeath,
+        .CombatDamage,
+        .BlockPlace,
+        .BlockBreak,
+        .BlockInteract,
+        .BlockEvent,
+        .EntityInteract,
+        .WorldLoad,
+        .WorldSave,
+        .WorldRenderInstanced,
+        .Hud2d,
+        .ScreenLifecycle,
+        .ItemAction,
+        .ItemTooltip,
+        .NetC2s,
+        .NetS2c,
+        .ConfigReload,
+        .PortIo,
+    ]
+    deps: []
+}

@@ -1,0 +1,1489 @@
+namespace justdirethings
+
+// Canonical identifiers, enums, metadata tables, and zero-allocation helpers
+// for the unofficial Marrow port of Just Dire Things (1.6.11).
+
+/// Canonical mod ID and Minecraft resource namespace.
+pub const JDT_NS: str = "justdirethings"
+/// Creative tab registry path (`justdirethings:justdirethings`).
+pub const JDT_TAB_PATH: str = "justdirethings"
+/// Creative tab title translation key.
+pub const JDT_TAB_TITLE_KEY: str = "itemGroup.justdirethings"
+/// Keybind category identifier (`key.category.justdirethings.category`).
+pub const JDT_KEYBIND_CAT: str = "justdirethings:category"
+/// Keybind path for toggling tool abilities or opening the Portal Gun V2 menu.
+pub const KB_TOGGLE_TOOL: str = "toggle_tool"
+/// Keybind path for opening the Tool Settings GUI.
+pub const KB_TOOL_UI: str = "tool_ui"
+/// Default GLFW key code for `toggle_tool` (`V`).
+pub const KEY_DEFAULT_TOGGLE_TOOL: u16 = 86u16
+/// Default GLFW key code for `tool_ui` (unbound).
+pub const KEY_DEFAULT_TOOL_UI: u16 = 0u16
+
+/// Canonical `MCP1` key storing serialized `JdtItemData`.
+pub const COMP_KEY_DATA: str = "justdirethings:data"
+/// 8-byte LE `MCP1` key read by `MITD` item fill bars (value).
+pub const COMP_KEY_BAR_VAL: str = "justdirethings:bar_val"
+/// 8-byte LE `MCP1` key read by `MITD` item fill bars (capacity).
+pub const COMP_KEY_BAR_MAX: str = "justdirethings:bar_max"
+/// 4-byte LE `MCP1` key read by `MITD` item fill bars (RGB color).
+pub const COMP_KEY_BAR_COL: str = "justdirethings:bar_col"
+
+/// Network channel name for JDT C2S and S2C packets.
+pub const JDT_NET_CHANNEL: str = "justdirethings:main"
+/// Save blob key for authoritative world state.
+pub const JDT_SAVE_KEY: str = "justdirethings:world"
+
+/// Local screen ID for all 24 machine screens.
+pub const SCREEN_MACHINE: u16 = 0x4A01u16
+/// Local screen ID for the Fuel Canister.
+pub const SCREEN_FUEL_CANISTER: u16 = 0x4A02u16
+/// Local screen ID for the Pocket Generator.
+pub const SCREEN_POCKET_GEN: u16 = 0x4A03u16
+/// Local screen ID for the Potion Canister.
+pub const SCREEN_POTION_CANISTER: u16 = 0x4A04u16
+/// Local screen ID for the Tool and Armor Settings GUI.
+pub const SCREEN_TOOL_SETTINGS: u16 = 0x4A05u16
+/// Local screen ID for the Machine Settings Copier.
+pub const SCREEN_COPIER: u16 = 0x4A06u16
+/// Local screen ID for the Advanced Portal Gun favorites menu.
+pub const SCREEN_PORTAL_V2: u16 = 0x4A07u16
+/// Local screen ID for the mod configuration screen (`OPEN_CONFIG`).
+pub const SCREEN_CONFIG: u16 = 0x4A08u16
+
+/// Direction ordinal: down (`-Y`).
+pub const DIR_DOWN: u8 = 0u8
+/// Direction ordinal: up (`+Y`).
+pub const DIR_UP: u8 = 1u8
+/// Direction ordinal: north (`-Z`).
+pub const DIR_NORTH: u8 = 2u8
+/// Direction ordinal: south (`+Z`).
+pub const DIR_SOUTH: u8 = 3u8
+/// Direction ordinal: west (`-X`).
+pub const DIR_WEST: u8 = 4u8
+/// Direction ordinal: east (`+X`).
+pub const DIR_EAST: u8 = 5u8
+/// Sentinel for no direction.
+pub const DIR_NONE: u8 = 6u8
+
+/// Player offhand slot index.
+pub const SLOT_OFFHAND: u16 = 40u16
+/// Player boots armor slot index.
+pub const SLOT_BOOTS: u16 = 36u16
+/// Player leggings armor slot index.
+pub const SLOT_LEGGINGS: u16 = 37u16
+/// Player chestplate armor slot index.
+pub const SLOT_CHESTPLATE: u16 = 38u16
+/// Player helmet armor slot index.
+pub const SLOT_HELMET: u16 = 39u16
+
+/// Total count of JDT fluids (`TBL_FLUID`).
+pub const JDT_FLUID_COUNT: u32 = 11u32
+/// Total count of JDT machine kinds.
+pub const JDT_MACHINE_COUNT: u32 = 24u32
+/// Total count of upstream `Ability` enum entries.
+pub const ABILITY_COUNT: u32 = 49u32
+/// Maximum area radius in blocks for area-affecting machines.
+pub const MAX_AREA_RADIUS: i32 = 5i32
+/// Maximum area offset in blocks for area-affecting machines.
+pub const MAX_AREA_OFFSET: i32 = 5i32
+/// Millibuckets of `xp_fluid_source` per 1 experience point (upstream `20`).
+pub const MB_PER_XP: i32 = 20i32
+/// Default FE capacity for Celestigem powered tools/armor and Voidshift Wand.
+pub const FE_CAP_CELESTIGEM: i32 = 10000i32
+/// Default FE capacity for Eclipse Alloy powered tools and armor.
+pub const FE_CAP_ECLIPSE: i32 = 500000i32
+/// Default FE capacity for Eclipsegate Wand.
+pub const FE_CAP_ECLIPSEGATE_WAND: i32 = 100000i32
+/// Default FE capacity for T2 powered machines.
+pub const FE_CAP_MACHINE_T2: i32 = 100000i32
+/// Default FE cost per block break on powered tools.
+pub const FE_COST_BLOCK_BREAK: i32 = 50i32
+/// Fluid Canister capacity in mB.
+pub const FLUID_CANISTER_MAX_MB: i32 = 8000i32
+/// Potion Canister capacity in mB.
+pub const POTION_CANISTER_MAX_MB: i32 = 1000i32
+/// Portal Gun V2 internal portal fluid capacity in mB.
+pub const PORTAL_GUN_V2_MAX_MB: i32 = 1000i32
+/// Time Wand internal time fluid capacity in mB.
+pub const TIME_WAND_MAX_MB: i32 = 8000i32
+/// Eclipse Gate lifetime in server ticks (5 seconds).
+pub const ECLIPSE_GATE_MAX_LIFE: u16 = 100u16
+/// Time Wand accelerator duration in server ticks (30 seconds).
+pub const TIME_WAND_DURATION_TICKS: u32 = 600u32
+/// Maximum saved favorites in Portal Gun V2.
+pub const MAX_PORTAL_FAVORITES: u64 = 12u64
+/// Canonical energy resource hash used on `PORT_DOMAIN_ENERGY`.
+pub fn energy_res_hash() -> u64 {
+    content.id_hash_full("marrow:fe")
+}
+
+/// Computes `xxh64("justdirethings:<path>", 0)`.
+pub fn jdt_hash(path: str) -> u64 {
+    content.id_hash(JDT_NS, path)
+}
+
+/// Computes `xxh64("<full_id>", 0)`.
+pub fn full_hash(id: str) -> u64 {
+    content.id_hash_full(id)
+}
+
+/// Clamps an `i32` to `[lo, hi]`.
+@budget(max_heap_allocs: 0)
+pub fn clamp_i32(v: i32, lo: i32, hi: i32) -> i32 {
+    if v < lo { lo } else if v > hi { hi } else { v }
+}
+
+/// Clamps an `i64` to `[lo, hi]`.
+@budget(max_heap_allocs: 0)
+pub fn clamp_i64(v: i64, lo: i64, hi: i64) -> i64 {
+    if v < lo { lo } else if v > hi { hi } else { v }
+}
+
+/// Clamps an `f64` to `[lo, hi]`, returning `lo` for non-finite values.
+@budget(max_heap_allocs: 0)
+pub fn clamp_f64(v: f64, lo: f64, hi: f64) -> f64 {
+    if !std.f64.is_finite(v) { return lo }
+    if v < lo { lo } else if v > hi { hi } else { v }
+}
+
+/// Dimension-qualified block coordinate.
+@derive(Copy, Eq)
+pub struct BlockCoord {
+    /// Dimension ID (`0` Overworld, `-1` Nether, `1` End, or custom).
+    pub dim: i32
+    /// Block X coordinate.
+    pub x: i32
+    /// Block Y coordinate.
+    pub y: i32
+    /// Block Z coordinate.
+    pub z: i32
+}
+
+/// Constructs a `BlockCoord`.
+@budget(max_heap_allocs: 0)
+pub fn BlockCoord.new(dim: i32, x: i32, y: i32, z: i32) -> BlockCoord {
+    BlockCoord { dim, x, y, z }
+}
+
+/// Returns the adjacent `BlockCoord` in direction `dir` (`0..=5`).
+@budget(max_heap_allocs: 0)
+pub fn BlockCoord.offset(c: BlockCoord, dir: u8) -> BlockCoord {
+    BlockCoord {
+        dim: c.dim,
+        x: c.x + dir_dx(dir),
+        y: c.y + dir_dy(dir),
+        z: c.z + dir_dz(dir),
+    }
+}
+
+/// Returns the world-space center of `c`.
+@budget(max_heap_allocs: 0)
+pub fn BlockCoord.center(c: BlockCoord) -> marrow.Vec3d {
+    marrow.Vec3d {
+        x: c.x.to_f64() + 0.5f64,
+        y: c.y.to_f64() + 0.5f64,
+        z: c.z.to_f64() + 0.5f64,
+    }
+}
+
+/// Unit X offset for direction `0..=5`.
+@budget(max_heap_allocs: 0)
+pub fn dir_dx(dir: u8) -> i32 {
+    if dir == DIR_WEST { -1i32 } else if dir == DIR_EAST { 1i32 } else { 0i32 }
+}
+
+/// Unit Y offset for direction `0..=5`.
+@budget(max_heap_allocs: 0)
+pub fn dir_dy(dir: u8) -> i32 {
+    if dir == DIR_DOWN { -1i32 } else if dir == DIR_UP { 1i32 } else { 0i32 }
+}
+
+/// Unit Z offset for direction `0..=5`.
+@budget(max_heap_allocs: 0)
+pub fn dir_dz(dir: u8) -> i32 {
+    if dir == DIR_NORTH { -1i32 } else if dir == DIR_SOUTH { 1i32 } else { 0i32 }
+}
+
+/// Returns the opposite of direction `0..=5`.
+@budget(max_heap_allocs: 0)
+pub fn dir_opposite(dir: u8) -> u8 {
+    match dir {
+        0u8 => DIR_UP,
+        1u8 => DIR_DOWN,
+        2u8 => DIR_SOUTH,
+        3u8 => DIR_NORTH,
+        4u8 => DIR_EAST,
+        5u8 => DIR_WEST,
+        _ => DIR_NONE,
+    }
+}
+
+/// Cycles a 6-way direction (`0..=5`) matching `BaseMachineBlock.direRotate`.
+@budget(max_heap_allocs: 0)
+pub fn dir_next_6(dir: u8) -> u8 {
+    if dir >= 5u8 { 0u8 } else { dir + 1u8 }
+}
+
+/// Lowercase blockstate property name for direction `0..=5`.
+pub fn dir_name(dir: u8) -> str {
+    match dir {
+        0u8 => "down",
+        1u8 => "up",
+        2u8 => "north",
+        3u8 => "south",
+        4u8 => "west",
+        5u8 => "east",
+        _ => "none",
+    }
+}
+
+/// Short UI label for direction `0..=6`.
+pub fn dir_short(dir: u8) -> str {
+    match dir {
+        0u8 => "D",
+        1u8 => "U",
+        2u8 => "N",
+        3u8 => "S",
+        4u8 => "W",
+        5u8 => "E",
+        _ => "-",
+    }
+}
+
+/// Parses a lowercase direction name into `0..=5` (defaults to `DIR_NORTH`).
+pub fn dir_from_name(s: str) -> u8 {
+    if s == "down" { DIR_DOWN }
+    else if s == "up" { DIR_UP }
+    else if s == "north" { DIR_NORTH }
+    else if s == "south" { DIR_SOUTH }
+    else if s == "west" { DIR_WEST }
+    else if s == "east" { DIR_EAST }
+    else { DIR_NORTH }
+}
+
+/// Compact metadata-preserving item stack used in machine inventories and GUIs.
+@derive(Copy, Eq)
+pub struct JdtStack {
+    /// Canonical `xxh64("ns:path", 0)` item ID (`0` when empty).
+    pub item_hash: u64
+    /// Stack count (`0` when empty).
+    pub count: u32
+    /// Interned `MCP1` metadata ID (`0` when default).
+    pub meta_id: u32
+}
+
+/// Returns an empty `JdtStack`.
+@budget(max_heap_allocs: 0)
+pub fn JdtStack.empty() -> JdtStack {
+    JdtStack { item_hash: 0u64, count: 0u32, meta_id: 0u32 }
+}
+
+/// Returns `true` when `s` is empty.
+@budget(max_heap_allocs: 0)
+pub fn JdtStack.is_empty(s: JdtStack) -> bool {
+    s.item_hash == 0u64 || s.count == 0u32
+}
+
+/// Returns `true` when `a` and `b` share identical item ID and `meta_id`.
+@budget(max_heap_allocs: 0)
+pub fn JdtStack.same_kind(a: JdtStack, b: JdtStack) -> bool {
+    !a.is_empty() && !b.is_empty() && a.item_hash == b.item_hash && a.meta_id == b.meta_id
+}
+
+/// Converts a `marrow.StackHandle` into a `JdtStack`.
+@budget(max_heap_allocs: 0)
+pub fn stack_from_handle(h: marrow.StackHandle) -> JdtStack {
+    if marrow.stack_handle_is_empty(h) || h.amount <= 0i64 {
+        return JdtStack.empty()
+    }
+    let cnt: u32 = if h.amount > 0x7FFF_FFFFi64 { 0x7FFF_FFFFu32 } else { h.amount.to_u32() }
+    let mid: u32 = (h.aux_val & 0xFFFF_FFFFu64).to_u32()
+    JdtStack {
+        item_hash: h.key.bits,
+        count: cnt,
+        meta_id: if mid == 0xFFFF_FFFFu32 { 0u32 } else { mid },
+    }
+}
+
+/// Converts a `JdtStack` into a `marrow.StackHandle`.
+@budget(max_heap_allocs: 0)
+pub fn stack_to_handle(s: JdtStack) -> marrow.StackHandle {
+    if s.is_empty() {
+        return marrow.stack_handle_empty()
+    }
+    marrow.StackHandle {
+        key: resource.key_from_bits(s.item_hash),
+        amount: s.count.to_i64(),
+        aux_val: s.meta_id.to_u64(),
+    }
+}
+
+/// Redstone control mode matching upstream `MiscHelpers.RedstoneMode`.
+@derive(Copy, Eq)
+pub enum RedstoneMode {
+    /// Always active, ignores redstone.
+    Ignore
+    /// Active when unpowered (`signal == 0`).
+    Low
+    /// Active when powered (`signal > 0`).
+    High
+    /// Fires once per rising redstone edge.
+    Pulse
+}
+
+/// Encodes `RedstoneMode` as `0..=3`.
+@budget(max_heap_allocs: 0)
+pub fn rs_mode_to_u8(m: RedstoneMode) -> u8 {
+    match m {
+        .Ignore => 0u8,
+        .Low => 1u8,
+        .High => 2u8,
+        .Pulse => 3u8,
+    }
+}
+
+/// Decodes `0..=3` into `RedstoneMode`.
+@budget(max_heap_allocs: 0)
+pub fn rs_mode_from_u8(v: u8) -> RedstoneMode {
+    match v {
+        1u8 => .Low,
+        2u8 => .High,
+        3u8 => .Pulse,
+        _ => .Ignore,
+    }
+}
+
+/// Cycles to the next `RedstoneMode`.
+@budget(max_heap_allocs: 0)
+pub fn rs_mode_next(m: RedstoneMode) -> RedstoneMode {
+    rs_mode_from_u8((rs_mode_to_u8(m) + 1u8) & 3u8)
+}
+
+/// Short label for `RedstoneMode`.
+pub fn rs_mode_label(m: RedstoneMode) -> str {
+    match m {
+        .Ignore => "Ignored",
+        .Low => "Low",
+        .High => "High",
+        .Pulse => "Pulse",
+    }
+}
+
+/// Known fluids (empty, 11 JDT fluids, plus vanilla water and lava).
+@derive(Copy, Eq)
+pub enum FluidKind {
+    /// Empty tank.
+    None
+    /// `justdirethings:polymorphic_fluid_source`.
+    Polymorphic
+    /// `justdirethings:portal_fluid_source`.
+    Portal
+    /// `justdirethings:unstable_portal_fluid_source`.
+    UnstablePortal
+    /// `justdirethings:time_fluid_source`.
+    Time
+    /// `justdirethings:xp_fluid_source`.
+    Xp
+    /// `justdirethings:unrefined_t2_fluid_source`.
+    UnrefinedT2
+    /// `justdirethings:refined_t2_fluid_source`.
+    RefinedT2
+    /// `justdirethings:unrefined_t3_fluid_source`.
+    UnrefinedT3
+    /// `justdirethings:refined_t3_fluid_source`.
+    RefinedT3
+    /// `justdirethings:unrefined_t4_fluid_source`.
+    UnrefinedT4
+    /// `justdirethings:refined_t4_fluid_source`.
+    RefinedT4
+    /// `minecraft:water`.
+    Water
+    /// `minecraft:lava`.
+    Lava
+}
+
+/// Encodes `FluidKind` to `u8` (`0..=13`).
+@budget(max_heap_allocs: 0)
+pub fn fluid_to_u8(f: FluidKind) -> u8 {
+    match f {
+        .None => 0u8,
+        .Polymorphic => 1u8,
+        .Portal => 2u8,
+        .UnstablePortal => 3u8,
+        .Time => 4u8,
+        .Xp => 5u8,
+        .UnrefinedT2 => 6u8,
+        .RefinedT2 => 7u8,
+        .UnrefinedT3 => 8u8,
+        .RefinedT3 => 9u8,
+        .UnrefinedT4 => 10u8,
+        .RefinedT4 => 11u8,
+        .Water => 12u8,
+        .Lava => 13u8,
+    }
+}
+
+/// Decodes `u8` to `FluidKind`.
+@budget(max_heap_allocs: 0)
+pub fn fluid_from_u8(v: u8) -> FluidKind {
+    match v {
+        1u8 => .Polymorphic,
+        2u8 => .Portal,
+        3u8 => .UnstablePortal,
+        4u8 => .Time,
+        5u8 => .Xp,
+        6u8 => .UnrefinedT2,
+        7u8 => .RefinedT2,
+        8u8 => .UnrefinedT3,
+        9u8 => .RefinedT3,
+        10u8 => .UnrefinedT4,
+        11u8 => .RefinedT4,
+        12u8 => .Water,
+        13u8 => .Lava,
+        _ => .None,
+    }
+}
+
+/// Returns the JDT fluid base stem (for example `"polymorphic_fluid"`), or `""`.
+pub fn fluid_jdt_stem(f: FluidKind) -> str {
+    match f {
+        .Polymorphic => "polymorphic_fluid",
+        .Portal => "portal_fluid",
+        .UnstablePortal => "unstable_portal_fluid",
+        .Time => "time_fluid",
+        .Xp => "xp_fluid",
+        .UnrefinedT2 => "unrefined_t2_fluid",
+        .RefinedT2 => "refined_t2_fluid",
+        .UnrefinedT3 => "unrefined_t3_fluid",
+        .RefinedT3 => "refined_t3_fluid",
+        .UnrefinedT4 => "unrefined_t4_fluid",
+        .RefinedT4 => "refined_t4_fluid",
+        _ => "",
+    }
+}
+
+/// Returns the canonical fluid registry ID.
+pub fn fluid_registry_id(f: FluidKind) -> str {
+    match f {
+        .Polymorphic => "justdirethings:polymorphic_fluid_source",
+        .Portal => "justdirethings:portal_fluid_source",
+        .UnstablePortal => "justdirethings:unstable_portal_fluid_source",
+        .Time => "justdirethings:time_fluid_source",
+        .Xp => "justdirethings:xp_fluid_source",
+        .UnrefinedT2 => "justdirethings:unrefined_t2_fluid_source",
+        .RefinedT2 => "justdirethings:refined_t2_fluid_source",
+        .UnrefinedT3 => "justdirethings:unrefined_t3_fluid_source",
+        .RefinedT3 => "justdirethings:refined_t3_fluid_source",
+        .UnrefinedT4 => "justdirethings:unrefined_t4_fluid_source",
+        .RefinedT4 => "justdirethings:refined_t4_fluid_source",
+        .Water => "minecraft:water",
+        .Lava => "minecraft:lava",
+        .None => "",
+    }
+}
+
+/// Returns the canonical source blockstate string (`level=0`).
+pub fn fluid_source_state_name(f: FluidKind) -> str {
+    match f {
+        .Polymorphic => "justdirethings:polymorphic_fluid_block[level=0]",
+        .Portal => "justdirethings:portal_fluid_block[level=0]",
+        .UnstablePortal => "justdirethings:unstable_portal_fluid_block[level=0]",
+        .Time => "justdirethings:time_fluid_block[level=0]",
+        .Xp => "justdirethings:xp_fluid_block[level=0]",
+        .UnrefinedT2 => "justdirethings:unrefined_t2_fluid_block[level=0]",
+        .RefinedT2 => "justdirethings:refined_t2_fluid_block[level=0]",
+        .UnrefinedT3 => "justdirethings:unrefined_t3_fluid_block[level=0]",
+        .RefinedT3 => "justdirethings:refined_t3_fluid_block[level=0]",
+        .UnrefinedT4 => "justdirethings:unrefined_t4_fluid_block[level=0]",
+        .RefinedT4 => "justdirethings:refined_t4_fluid_block[level=0]",
+        .Water => "minecraft:water[level=0]",
+        .Lava => "minecraft:lava[level=0]",
+        .None => "",
+    }
+}
+
+/// Returns the canonical bucket item ID for `f`.
+pub fn fluid_bucket_id(f: FluidKind) -> str {
+    match f {
+        .Polymorphic => "justdirethings:polymorphic_fluid_bucket",
+        .Portal => "justdirethings:portal_fluid_bucket",
+        .UnstablePortal => "justdirethings:unstable_portal_fluid_bucket",
+        .Time => "justdirethings:time_fluid_bucket",
+        .Xp => "justdirethings:xp_fluid_bucket",
+        .UnrefinedT2 => "justdirethings:unrefined_t2_fluid_bucket",
+        .RefinedT2 => "justdirethings:refined_t2_fluid_bucket",
+        .UnrefinedT3 => "justdirethings:unrefined_t3_fluid_bucket",
+        .RefinedT3 => "justdirethings:refined_t3_fluid_bucket",
+        .UnrefinedT4 => "justdirethings:unrefined_t4_fluid_bucket",
+        .RefinedT4 => "justdirethings:refined_t4_fluid_bucket",
+        .Water => "minecraft:water_bucket",
+        .Lava => "minecraft:lava_bucket",
+        .None => "",
+    }
+}
+
+/// Human-readable display name for `f`.
+pub fn fluid_display_name(f: FluidKind) -> str {
+    match f {
+        .Polymorphic => "Polymorphic Fluid",
+        .Portal => "Portal Fluid",
+        .UnstablePortal => "Unstable Portal Fluid",
+        .Time => "Time Fluid",
+        .Xp => "XP Fluid",
+        .UnrefinedT2 => "Unrefined Blaze Ember Fuel",
+        .RefinedT2 => "Blaze Ember Fuel",
+        .UnrefinedT3 => "Unrefined Voidflame Fuel",
+        .RefinedT3 => "Voidflame Fuel",
+        .UnrefinedT4 => "Unrefined Eclipse Ember Fuel",
+        .RefinedT4 => "Eclipse Ember Fuel",
+        .Water => "Water",
+        .Lava => "Lava",
+        .None => "Empty",
+    }
+}
+
+/// Fluid tint in `0xRRGGBBAA` (matching upstream `FluidModels.java`).
+@budget(max_heap_allocs: 0)
+pub fn fluid_color_rgba(f: FluidKind) -> u32 {
+    match f {
+        .Polymorphic => 0xFF66_CCFFu32,
+        .Portal => 0x00DD_00FFu32,
+        .UnstablePortal => 0x9400_D3FFu32,
+        .Time => 0x00FF_0077u32,
+        .Xp => 0x32CD_32FFu32,
+        .UnrefinedT2 => 0x8B45_00FFu32,
+        .RefinedT2 => 0x8B00_00FFu32,
+        .UnrefinedT3 => 0x64D5_ADFFu32,
+        .RefinedT3 => 0x40C7_C7FFu32,
+        .UnrefinedT4 => 0x3648_4AFFu32,
+        .RefinedT4 => 0x1B20_27FFu32,
+        .Water => 0x3F76_E4FFu32,
+        .Lava => 0xFF5A_00FFu32,
+        .None => 0x0000_0000u32,
+    }
+}
+
+/// Returns `true` when `f` is a refined fuel usable in `generatorfluidt1`.
+@budget(max_heap_allocs: 0)
+pub fn fluid_is_refined_fuel(f: FluidKind) -> bool {
+    f == .RefinedT2 || f == .RefinedT3 || f == .RefinedT4
+}
+
+/// Resolves a fluid registry hash into `FluidKind`.
+pub fn fluid_from_hash(h: u64) -> FluidKind {
+    if h == 0u64 { return .None }
+    let i: u8 = 1u8
+    while i <= 13u8 {
+        let fk: FluidKind = fluid_from_u8(i)
+        if full_hash(fluid_registry_id(fk)) == h { return fk }
+        i += 1u8
+    }
+    .None
+}
+
+/// Resolves a bucket item hash into `FluidKind`.
+pub fn fluid_from_bucket_hash(h: u64) -> FluidKind {
+    if h == 0u64 { return .None }
+    let i: u8 = 1u8
+    while i <= 13u8 {
+        let fk: FluidKind = fluid_from_u8(i)
+        if full_hash(fluid_bucket_id(fk)) == h { return fk }
+        i += 1u8
+    }
+    .None
+}
+
+/// Resolves a JDT fluid block hash into `FluidKind`.
+pub fn fluid_from_block_hash(h: u64) -> FluidKind {
+    if h == 0u64 { return .None }
+    let i: u8 = 1u8
+    while i <= 11u8 {
+        let fk: FluidKind = fluid_from_u8(i)
+        let stem: str = fluid_jdt_stem(fk)
+        if jdt_hash("${stem}_block") == h { return fk }
+        i += 1u8
+    }
+    .None
+}
+
+/// All 24 Just Dire Things machine block kinds.
+@derive(Copy, Eq)
+pub enum MachineKind {
+    /// `blockbreakert1` (Simple Block Breaker).
+    BlockBreakerT1
+    /// `blockbreakert2` (Advanced Block Breaker).
+    BlockBreakerT2
+    /// `blockplacert1` (Simple Block Placer).
+    BlockPlacerT1
+    /// `blockplacert2` (Advanced Block Placer).
+    BlockPlacerT2
+    /// `clickert1` (Simple Clicker).
+    ClickerT1
+    /// `clickert2` (Advanced Clicker).
+    ClickerT2
+    /// `sensort1` (Simple Sensor).
+    SensorT1
+    /// `sensort2` (Advanced Sensor).
+    SensorT2
+    /// `droppert1` (Simple Dropper).
+    DropperT1
+    /// `droppert2` (Advanced Dropper).
+    DropperT2
+    /// `blockswappert1` (Simple Block Swapper).
+    BlockSwapperT1
+    /// `blockswappert2` (Advanced Block Swapper).
+    BlockSwapperT2
+    /// `fluidplacert1` (Simple Fluid Placer).
+    FluidPlacerT1
+    /// `fluidplacert2` (Advanced Fluid Placer).
+    FluidPlacerT2
+    /// `fluidcollectort1` (Simple Fluid Collector).
+    FluidCollectorT1
+    /// `fluidcollectort2` (Advanced Fluid Collector).
+    FluidCollectorT2
+    /// `itemcollector` (Item Collector).
+    ItemCollector
+    /// `generatort1` (Simple Fuel Generator).
+    GeneratorT1
+    /// `generatorfluidt1` (Fluid Fuel Generator).
+    GeneratorFluidT1
+    /// `energytransmitter` (Energy Transmitter).
+    EnergyTransmitter
+    /// `experienceholder` (Experience Holder).
+    ExperienceHolder
+    /// `playeraccessor` (Player Accessor).
+    PlayerAccessor
+    /// `inventory_holder` (Inventory Holder).
+    InventoryHolder
+    /// `paradoxmachine` (Paradox Machine).
+    ParadoxMachine
+}
+
+/// Encodes `MachineKind` to `0..=23`.
+@budget(max_heap_allocs: 0)
+pub fn machine_to_u8(k: MachineKind) -> u8 {
+    match k {
+        .BlockBreakerT1 => 0u8,
+        .BlockBreakerT2 => 1u8,
+        .BlockPlacerT1 => 2u8,
+        .BlockPlacerT2 => 3u8,
+        .ClickerT1 => 4u8,
+        .ClickerT2 => 5u8,
+        .SensorT1 => 6u8,
+        .SensorT2 => 7u8,
+        .DropperT1 => 8u8,
+        .DropperT2 => 9u8,
+        .BlockSwapperT1 => 10u8,
+        .BlockSwapperT2 => 11u8,
+        .FluidPlacerT1 => 12u8,
+        .FluidPlacerT2 => 13u8,
+        .FluidCollectorT1 => 14u8,
+        .FluidCollectorT2 => 15u8,
+        .ItemCollector => 16u8,
+        .GeneratorT1 => 17u8,
+        .GeneratorFluidT1 => 18u8,
+        .EnergyTransmitter => 19u8,
+        .ExperienceHolder => 20u8,
+        .PlayerAccessor => 21u8,
+        .InventoryHolder => 22u8,
+        .ParadoxMachine => 23u8,
+    }
+}
+
+/// Decodes `0..=23` into `Option<MachineKind>`.
+@budget(max_heap_allocs: 0)
+pub fn machine_from_u8(v: u8) -> Option<MachineKind> {
+    match v {
+        0u8 => .Some(.BlockBreakerT1),
+        1u8 => .Some(.BlockBreakerT2),
+        2u8 => .Some(.BlockPlacerT1),
+        3u8 => .Some(.BlockPlacerT2),
+        4u8 => .Some(.ClickerT1),
+        5u8 => .Some(.ClickerT2),
+        6u8 => .Some(.SensorT1),
+        7u8 => .Some(.SensorT2),
+        8u8 => .Some(.DropperT1),
+        9u8 => .Some(.DropperT2),
+        10u8 => .Some(.BlockSwapperT1),
+        11u8 => .Some(.BlockSwapperT2),
+        12u8 => .Some(.FluidPlacerT1),
+        13u8 => .Some(.FluidPlacerT2),
+        14u8 => .Some(.FluidCollectorT1),
+        15u8 => .Some(.FluidCollectorT2),
+        16u8 => .Some(.ItemCollector),
+        17u8 => .Some(.GeneratorT1),
+        18u8 => .Some(.GeneratorFluidT1),
+        19u8 => .Some(.EnergyTransmitter),
+        20u8 => .Some(.ExperienceHolder),
+        21u8 => .Some(.PlayerAccessor),
+        22u8 => .Some(.InventoryHolder),
+        23u8 => .Some(.ParadoxMachine),
+        _ => .None,
+    }
+}
+
+/// Registry path for `MachineKind`.
+pub fn machine_path(k: MachineKind) -> str {
+    match k {
+        .BlockBreakerT1 => "blockbreakert1",
+        .BlockBreakerT2 => "blockbreakert2",
+        .BlockPlacerT1 => "blockplacert1",
+        .BlockPlacerT2 => "blockplacert2",
+        .ClickerT1 => "clickert1",
+        .ClickerT2 => "clickert2",
+        .SensorT1 => "sensort1",
+        .SensorT2 => "sensort2",
+        .DropperT1 => "droppert1",
+        .DropperT2 => "droppert2",
+        .BlockSwapperT1 => "blockswappert1",
+        .BlockSwapperT2 => "blockswappert2",
+        .FluidPlacerT1 => "fluidplacert1",
+        .FluidPlacerT2 => "fluidplacert2",
+        .FluidCollectorT1 => "fluidcollectort1",
+        .FluidCollectorT2 => "fluidcollectort2",
+        .ItemCollector => "itemcollector",
+        .GeneratorT1 => "generatort1",
+        .GeneratorFluidT1 => "generatorfluidt1",
+        .EnergyTransmitter => "energytransmitter",
+        .ExperienceHolder => "experienceholder",
+        .PlayerAccessor => "playeraccessor",
+        .InventoryHolder => "inventory_holder",
+        .ParadoxMachine => "paradoxmachine",
+    }
+}
+
+/// Short display title for `MachineKind`.
+pub fn machine_title(k: MachineKind) -> str {
+    match k {
+        .BlockBreakerT1 => "Simple Block Breaker",
+        .BlockBreakerT2 => "Advanced Block Breaker",
+        .BlockPlacerT1 => "Simple Block Placer",
+        .BlockPlacerT2 => "Advanced Block Placer",
+        .ClickerT1 => "Simple Clicker",
+        .ClickerT2 => "Advanced Clicker",
+        .SensorT1 => "Simple Sensor",
+        .SensorT2 => "Advanced Sensor",
+        .DropperT1 => "Simple Dropper",
+        .DropperT2 => "Advanced Dropper",
+        .BlockSwapperT1 => "Simple Block Swapper",
+        .BlockSwapperT2 => "Advanced Block Swapper",
+        .FluidPlacerT1 => "Simple Fluid Placer",
+        .FluidPlacerT2 => "Advanced Fluid Placer",
+        .FluidCollectorT1 => "Simple Fluid Collector",
+        .FluidCollectorT2 => "Advanced Fluid Collector",
+        .ItemCollector => "Item Collector",
+        .GeneratorT1 => "Simple Fuel Generator",
+        .GeneratorFluidT1 => "Fluid Fuel Generator",
+        .EnergyTransmitter => "Energy Transmitter",
+        .ExperienceHolder => "Experience Holder",
+        .PlayerAccessor => "Player Accessor",
+        .InventoryHolder => "Inventory Holder",
+        .ParadoxMachine => "Paradox Machine",
+    }
+}
+
+/// Static capability profile of one `MachineKind`.
+@derive(Copy, Eq)
+pub struct MachineSpec {
+    /// Number of real item slots (`0..=41`).
+    pub item_slots: u8
+    /// Number of ghost filter slots (`0`, `1`, or `9`).
+    pub filter_slots: u8
+    /// True if machine stores or generates FE.
+    pub has_energy: bool
+    /// True if machine is a generator (no FE receive).
+    pub is_generator: bool
+    /// Default FE cost per action (`0` for unpowered/generators).
+    pub fe_cost: i32
+    /// Default fluid tank capacity in mB (`0` when no tank).
+    pub fluid_cap_mb: i32
+    /// True if machine has configurable area + offset + render-area toggle.
+    pub has_area: bool
+    /// True if machine supports redstone control modes.
+    pub has_redstone: bool
+    /// True if machine has a 6-way `facing` blockstate property.
+    pub has_facing: bool
+    /// True if machine has a configurable target direction setting.
+    pub has_direction: bool
+    /// Default `tick_speed` in ticks.
+    pub default_tick_speed: i32
+}
+
+/// Returns the static `MachineSpec` for `k`.
+@budget(max_heap_allocs: 0)
+pub fn machine_spec(k: MachineKind) -> MachineSpec {
+    match k {
+        .BlockBreakerT1 => MachineSpec { item_slots: 1u8, filter_slots: 0u8, has_energy: false, is_generator: false, fe_cost: 0i32, fluid_cap_mb: 0i32, has_area: false, has_redstone: true, has_facing: true, has_direction: false, default_tick_speed: 20i32 },
+        .BlockBreakerT2 => MachineSpec { item_slots: 1u8, filter_slots: 9u8, has_energy: true, is_generator: false, fe_cost: 500i32, fluid_cap_mb: 0i32, has_area: true, has_redstone: true, has_facing: true, has_direction: true, default_tick_speed: 20i32 },
+        .BlockPlacerT1 => MachineSpec { item_slots: 1u8, filter_slots: 0u8, has_energy: false, is_generator: false, fe_cost: 0i32, fluid_cap_mb: 0i32, has_area: false, has_redstone: true, has_facing: true, has_direction: false, default_tick_speed: 20i32 },
+        .BlockPlacerT2 => MachineSpec { item_slots: 1u8, filter_slots: 9u8, has_energy: true, is_generator: false, fe_cost: 500i32, fluid_cap_mb: 0i32, has_area: true, has_redstone: true, has_facing: true, has_direction: true, default_tick_speed: 20i32 },
+        .ClickerT1 => MachineSpec { item_slots: 1u8, filter_slots: 0u8, has_energy: false, is_generator: false, fe_cost: 0i32, fluid_cap_mb: 0i32, has_area: false, has_redstone: true, has_facing: true, has_direction: false, default_tick_speed: 20i32 },
+        .ClickerT2 => MachineSpec { item_slots: 1u8, filter_slots: 9u8, has_energy: true, is_generator: false, fe_cost: 500i32, fluid_cap_mb: 0i32, has_area: true, has_redstone: true, has_facing: true, has_direction: true, default_tick_speed: 20i32 },
+        .SensorT1 => MachineSpec { item_slots: 0u8, filter_slots: 1u8, has_energy: false, is_generator: false, fe_cost: 0i32, fluid_cap_mb: 0i32, has_area: false, has_redstone: false, has_facing: true, has_direction: false, default_tick_speed: 20i32 },
+        .SensorT2 => MachineSpec { item_slots: 0u8, filter_slots: 9u8, has_energy: true, is_generator: false, fe_cost: 2i32, fluid_cap_mb: 0i32, has_area: true, has_redstone: false, has_facing: true, has_direction: false, default_tick_speed: 20i32 },
+        .DropperT1 => MachineSpec { item_slots: 1u8, filter_slots: 0u8, has_energy: false, is_generator: false, fe_cost: 0i32, fluid_cap_mb: 0i32, has_area: false, has_redstone: true, has_facing: true, has_direction: false, default_tick_speed: 20i32 },
+        .DropperT2 => MachineSpec { item_slots: 9u8, filter_slots: 9u8, has_energy: true, is_generator: false, fe_cost: 25i32, fluid_cap_mb: 0i32, has_area: true, has_redstone: true, has_facing: true, has_direction: false, default_tick_speed: 20i32 },
+        .BlockSwapperT1 => MachineSpec { item_slots: 0u8, filter_slots: 0u8, has_energy: false, is_generator: false, fe_cost: 0i32, fluid_cap_mb: 0i32, has_area: false, has_redstone: true, has_facing: true, has_direction: false, default_tick_speed: 20i32 },
+        .BlockSwapperT2 => MachineSpec { item_slots: 0u8, filter_slots: 9u8, has_energy: true, is_generator: false, fe_cost: 50i32, fluid_cap_mb: 0i32, has_area: true, has_redstone: true, has_facing: true, has_direction: false, default_tick_speed: 20i32 },
+        .FluidPlacerT1 => MachineSpec { item_slots: 1u8, filter_slots: 0u8, has_energy: false, is_generator: false, fe_cost: 0i32, fluid_cap_mb: 8000i32, has_area: false, has_redstone: true, has_facing: true, has_direction: false, default_tick_speed: 20i32 },
+        .FluidPlacerT2 => MachineSpec { item_slots: 1u8, filter_slots: 9u8, has_energy: true, is_generator: false, fe_cost: 500i32, fluid_cap_mb: 32000i32, has_area: true, has_redstone: true, has_facing: true, has_direction: false, default_tick_speed: 20i32 },
+        .FluidCollectorT1 => MachineSpec { item_slots: 1u8, filter_slots: 0u8, has_energy: false, is_generator: false, fe_cost: 0i32, fluid_cap_mb: 8000i32, has_area: false, has_redstone: true, has_facing: true, has_direction: false, default_tick_speed: 20i32 },
+        .FluidCollectorT2 => MachineSpec { item_slots: 1u8, filter_slots: 9u8, has_energy: true, is_generator: false, fe_cost: 500i32, fluid_cap_mb: 32000i32, has_area: true, has_redstone: true, has_facing: true, has_direction: false, default_tick_speed: 20i32 },
+        .ItemCollector => MachineSpec { item_slots: 0u8, filter_slots: 9u8, has_energy: false, is_generator: false, fe_cost: 0i32, fluid_cap_mb: 0i32, has_area: true, has_redstone: true, has_facing: true, has_direction: false, default_tick_speed: 20i32 },
+        .GeneratorT1 => MachineSpec { item_slots: 1u8, filter_slots: 0u8, has_energy: true, is_generator: true, fe_cost: 0i32, fluid_cap_mb: 0i32, has_area: false, has_redstone: true, has_facing: false, has_direction: false, default_tick_speed: 1i32 },
+        .GeneratorFluidT1 => MachineSpec { item_slots: 1u8, filter_slots: 0u8, has_energy: true, is_generator: true, fe_cost: 0i32, fluid_cap_mb: 4000i32, has_area: false, has_redstone: true, has_facing: false, has_direction: false, default_tick_speed: 1i32 },
+        .EnergyTransmitter => MachineSpec { item_slots: 1u8, filter_slots: 9u8, has_energy: true, is_generator: false, fe_cost: 0i32, fluid_cap_mb: 0i32, has_area: true, has_redstone: true, has_facing: true, has_direction: false, default_tick_speed: 50i32 },
+        .ExperienceHolder => MachineSpec { item_slots: 0u8, filter_slots: 0u8, has_energy: false, is_generator: false, fe_cost: 0i32, fluid_cap_mb: 0i32, has_area: true, has_redstone: true, has_facing: true, has_direction: false, default_tick_speed: 20i32 },
+        .PlayerAccessor => MachineSpec { item_slots: 0u8, filter_slots: 0u8, has_energy: false, is_generator: false, fe_cost: 0i32, fluid_cap_mb: 0i32, has_area: false, has_redstone: false, has_facing: false, has_direction: false, default_tick_speed: 100i32 },
+        .InventoryHolder => MachineSpec { item_slots: 41u8, filter_slots: 0u8, has_energy: false, is_generator: false, fe_cost: 0i32, fluid_cap_mb: 0i32, has_area: false, has_redstone: false, has_facing: false, has_direction: false, default_tick_speed: 20i32 },
+        .ParadoxMachine => MachineSpec { item_slots: 0u8, filter_slots: 0u8, has_energy: true, is_generator: false, fe_cost: 250000i32, fluid_cap_mb: 16000i32, has_area: true, has_redstone: true, has_facing: true, has_direction: false, default_tick_speed: 20i32 },
+    }
+}
+
+/// Resolves a block registry hash into `Option<MachineKind>`.
+pub fn machine_from_hash(h: u64) -> Option<MachineKind> {
+    if h == 0u64 { return .None }
+    let i: u8 = 0u8
+    while i < 24u8 {
+        if machine_from_u8(i) is .Some(k) {
+            if jdt_hash(machine_path(k)) == h { return .Some(k) }
+        }
+        i += 1u8
+    }
+    .None
+}
+
+/// Returns goo tier `1..=4` if `h` is `gooblock_tier1..4`, else `0`.
+pub fn goo_tier_from_hash(h: u64) -> u8 {
+    if h == jdt_hash("gooblock_tier1") { 1u8 }
+    else if h == jdt_hash("gooblock_tier2") { 2u8 }
+    else if h == jdt_hash("gooblock_tier3") { 3u8 }
+    else if h == jdt_hash("gooblock_tier4") { 4u8 }
+    else { 0u8 }
+}
+
+/// Returns goo counter reducer per tick (`1, 2, 5, 10`).
+@budget(max_heap_allocs: 0)
+pub fn goo_counter_reducer(tier: u8) -> i32 {
+    match tier {
+        1u8 => 1i32,
+        2u8 => 2i32,
+        3u8 => 5i32,
+        4u8 => 10i32,
+        _ => 1i32,
+    }
+}
+
+/// Returns goo soil tier `1..=4` if `h` is `goosoil_tier1..4`, else `0`.
+pub fn goo_soil_tier_from_hash(h: u64) -> u8 {
+    if h == jdt_hash("goosoil_tier1") { 1u8 }
+    else if h == jdt_hash("goosoil_tier2") { 2u8 }
+    else if h == jdt_hash("goosoil_tier3") { 3u8 }
+    else if h == jdt_hash("goosoil_tier4") { 4u8 }
+    else { 0u8 }
+}
+
+/// Ability index constants (`0..=48`, matching upstream `Ability.java` order).
+pub const AB_MOBSCANNER: u8 = 0u8
+/// Ability index: `oreminer`.
+pub const AB_OREMINER: u8 = 1u8
+/// Ability index: `orescanner`.
+pub const AB_ORESCANNER: u8 = 2u8
+/// Ability index: `lawnmower`.
+pub const AB_LAWNMOWER: u8 = 3u8
+/// Ability index: `skysweeper`.
+pub const AB_SKYSWEEPER: u8 = 4u8
+/// Ability index: `treefeller`.
+pub const AB_TREEFELLER: u8 = 5u8
+/// Ability index: `leafbreaker`.
+pub const AB_LEAFBREAKER: u8 = 6u8
+/// Ability index: `runspeed`.
+pub const AB_RUNSPEED: u8 = 7u8
+/// Ability index: `walkspeed`.
+pub const AB_WALKSPEED: u8 = 8u8
+/// Ability index: `stepheight`.
+pub const AB_STEPHEIGHT: u8 = 9u8
+/// Ability index: `jumpboost`.
+pub const AB_JUMPBOOST: u8 = 10u8
+/// Ability index: `mindfog`.
+pub const AB_MINDFOG: u8 = 11u8
+/// Ability index: `invulnerability`.
+pub const AB_INVULNERABILITY: u8 = 12u8
+/// Ability index: `potionarrow`.
+pub const AB_POTIONARROW: u8 = 13u8
+/// Ability index: `smelter`.
+pub const AB_SMELTER: u8 = 14u8
+/// Ability index: `smoker`.
+pub const AB_SMOKER: u8 = 15u8
+/// Ability index: `hammer`.
+pub const AB_HAMMER: u8 = 16u8
+/// Ability index: `lavarepair` (innate on Blazegold / Blazejet / Polymorphic Wand).
+pub const AB_LAVAREPAIR: u8 = 17u8
+/// Ability index: `cauterizewounds`.
+pub const AB_CAUTERIZEWOUNDS: u8 = 18u8
+/// Ability index: `airburst` (innate on wands).
+pub const AB_AIRBURST: u8 = 19u8
+/// Ability index: `swimspeed`.
+pub const AB_SWIMSPEED: u8 = 20u8
+/// Ability index: `groundstomp`.
+pub const AB_GROUNDSTOMP: u8 = 21u8
+/// Ability index: `extinguish`.
+pub const AB_EXTINGUISH: u8 = 22u8
+/// Ability index: `stupefy`.
+pub const AB_STUPEFY: u8 = 23u8
+/// Ability index: `splash`.
+pub const AB_SPLASH: u8 = 24u8
+/// Ability index: `polymorph_random` (innate on Polymorphic Wands).
+pub const AB_POLYMORPH_RANDOM: u8 = 25u8
+/// Ability index: `dropteleport`.
+pub const AB_DROPTELEPORT: u8 = 26u8
+/// Ability index: `voidshift` (innate on Voidshift / Eclipsegate Wands).
+pub const AB_VOIDSHIFT: u8 = 27u8
+/// Ability index: `negatefalldamage`.
+pub const AB_NEGATEFALLDAMAGE: u8 = 28u8
+/// Ability index: `nightvision`.
+pub const AB_NIGHTVISION: u8 = 29u8
+/// Ability index: `elytra`.
+pub const AB_ELYTRA: u8 = 30u8
+/// Ability index: `decoy`.
+pub const AB_DECOY: u8 = 31u8
+/// Ability index: `lingering`.
+pub const AB_LINGERING: u8 = 32u8
+/// Ability index: `homing`.
+pub const AB_HOMING: u8 = 33u8
+/// Ability index: `waterbreathing`.
+pub const AB_WATERBREATHING: u8 = 34u8
+/// Ability index: `orexray`.
+pub const AB_OREXRAY: u8 = 35u8
+/// Ability index: `glowing`.
+pub const AB_GLOWING: u8 = 36u8
+/// Ability index: `instabreak`.
+pub const AB_INSTABREAK: u8 = 37u8
+/// Ability index: `eclipsegate` (innate on Eclipsegate Wand).
+pub const AB_ECLIPSEGATE: u8 = 38u8
+/// Ability index: `deathprotection`.
+pub const AB_DEATHPROTECTION: u8 = 39u8
+/// Ability index: `debuffremover`.
+pub const AB_DEBUFFREMOVER: u8 = 40u8
+/// Ability index: `earthquake`.
+pub const AB_EARTHQUAKE: u8 = 41u8
+/// Ability index: `noai`.
+pub const AB_NOAI: u8 = 42u8
+/// Ability index: `flight`.
+pub const AB_FLIGHT: u8 = 43u8
+/// Ability index: `lavaimmunity`.
+pub const AB_LAVAIMMUNITY: u8 = 44u8
+/// Ability index: `phase`.
+pub const AB_PHASE: u8 = 45u8
+/// Ability index: `timeprotection`.
+pub const AB_TIMEPROTECTION: u8 = 46u8
+/// Ability index: `polymorph_target` (innate on Polymorphic Wand V2).
+pub const AB_POLYMORPH_TARGET: u8 = 47u8
+/// Ability index: `epicarrow`.
+pub const AB_EPICARROW: u8 = 48u8
+
+/// Returns the 64-bit mask bit for ability `ab` (`0..=48`).
+@budget(max_heap_allocs: 0)
+pub fn ab_bit(ab: u8) -> u64 {
+    if ab >= 49u8 { 0u64 } else { 1u64 << ab.to_u64() }
+}
+
+/// Bitmask of all 6 innate abilities that do not require an `upgrade_*` item.
+@budget(max_heap_allocs: 0)
+pub fn ab_innate_mask() -> u64 {
+    ab_bit(AB_LAVAREPAIR)
+        | ab_bit(AB_AIRBURST)
+        | ab_bit(AB_POLYMORPH_RANDOM)
+        | ab_bit(AB_VOIDSHIFT)
+        | ab_bit(AB_ECLIPSEGATE)
+        | ab_bit(AB_POLYMORPH_TARGET)
+}
+
+/// Returns `true` when `ab` requires a crafted `upgrade_*` item.
+@budget(max_heap_allocs: 0)
+pub fn ab_requires_upgrade(ab: u8) -> bool {
+    ab < 49u8 && (ab_innate_mask() & ab_bit(ab)) == 0u64
+}
+
+/// Lowercase config/registry name for ability `0..=48`.
+pub fn ab_name(ab: u8) -> str {
+    match ab {
+        0u8 => "mobscanner",
+        1u8 => "oreminer",
+        2u8 => "orescanner",
+        3u8 => "lawnmower",
+        4u8 => "skysweeper",
+        5u8 => "treefeller",
+        6u8 => "leafbreaker",
+        7u8 => "runspeed",
+        8u8 => "walkspeed",
+        9u8 => "stepheight",
+        10u8 => "jumpboost",
+        11u8 => "mindfog",
+        12u8 => "invulnerability",
+        13u8 => "potionarrow",
+        14u8 => "smelter",
+        15u8 => "smoker",
+        16u8 => "hammer",
+        17u8 => "lavarepair",
+        18u8 => "cauterizewounds",
+        19u8 => "airburst",
+        20u8 => "swimspeed",
+        21u8 => "groundstomp",
+        22u8 => "extinguish",
+        23u8 => "stupefy",
+        24u8 => "splash",
+        25u8 => "polymorph_random",
+        26u8 => "dropteleport",
+        27u8 => "voidshift",
+        28u8 => "negatefalldamage",
+        29u8 => "nightvision",
+        30u8 => "elytra",
+        31u8 => "decoy",
+        32u8 => "lingering",
+        33u8 => "homing",
+        34u8 => "waterbreathing",
+        35u8 => "orexray",
+        36u8 => "glowing",
+        37u8 => "instabreak",
+        38u8 => "eclipsegate",
+        39u8 => "deathprotection",
+        40u8 => "debuffremover",
+        41u8 => "earthquake",
+        42u8 => "noai",
+        43u8 => "flight",
+        44u8 => "lavaimmunity",
+        45u8 => "phase",
+        46u8 => "timeprotection",
+        47u8 => "polymorph_target",
+        48u8 => "epicarrow",
+        _ => "",
+    }
+}
+
+/// Human-readable label for ability `0..=48`.
+pub fn ab_label(ab: u8) -> str {
+    match ab {
+        0u8 => "Mob Scanner",
+        1u8 => "Ore Miner",
+        2u8 => "Ore Scanner",
+        3u8 => "Lawnmower",
+        4u8 => "Sky Sweeper",
+        5u8 => "Tree Feller",
+        6u8 => "Leaf Breaker",
+        7u8 => "Run Speed",
+        8u8 => "Walk Speed",
+        9u8 => "Step Height",
+        10u8 => "Jump Boost",
+        11u8 => "Mind Fog",
+        12u8 => "Invulnerability",
+        13u8 => "Potion Arrow",
+        14u8 => "Auto Smelter",
+        15u8 => "Auto Smoker",
+        16u8 => "Hammer",
+        17u8 => "Lava Repair",
+        18u8 => "Cauterize Wounds",
+        19u8 => "Air Burst",
+        20u8 => "Swim Speed",
+        21u8 => "Ground Stomp",
+        22u8 => "Extinguish",
+        23u8 => "Stupefy",
+        24u8 => "Splash",
+        25u8 => "Random Polymorph",
+        26u8 => "Drop Teleport",
+        27u8 => "Void Shift",
+        28u8 => "Negate Fall",
+        29u8 => "Night Vision",
+        30u8 => "Elytra",
+        31u8 => "Decoy",
+        32u8 => "Lingering",
+        33u8 => "Homing",
+        34u8 => "Water Breathing",
+        35u8 => "Ore X-Ray",
+        36u8 => "Glowing",
+        37u8 => "Insta Break",
+        38u8 => "Eclipse Gate",
+        39u8 => "Death Protection",
+        40u8 => "Debuff Remover",
+        41u8 => "Earthquake",
+        42u8 => "No AI",
+        43u8 => "Flight",
+        44u8 => "Lava Immunity",
+        45u8 => "Phase",
+        46u8 => "Time Protection",
+        47u8 => "Target Polymorph",
+        48u8 => "Epic Arrow",
+        _ => "",
+    }
+}
+
+/// Upgrade item path for ability `0..=48`, or `""` for innate abilities.
+pub fn ab_upgrade_path(ab: u8) -> str {
+    if !ab_requires_upgrade(ab) { return "" }
+    if ab == AB_TIMEPROTECTION { return "upgrade_time_protection" }
+    let n: str = ab_name(ab)
+    "upgrade_${n}"
+}
+
+/// Resolves an `upgrade_*` item hash into its ability index `0..=48`.
+pub fn ab_from_upgrade_hash(h: u64) -> Option<u8> {
+    if h == 0u64 { return .None }
+    let i: u8 = 0u8
+    while i < 49u8 {
+        if ab_requires_upgrade(i) && jdt_hash(ab_upgrade_path(i)) == h {
+            return .Some(i)
+        }
+        i += 1u8
+    }
+    .None
+}
+
+/// Returns `(durability_cost, fe_cost)` for ability `0..=48` (exact upstream `Ability.java`).
+@budget(max_heap_allocs: 0)
+pub fn ab_costs(ab: u8) -> (u32, i32) {
+    match ab {
+        0u8 => (10u32, 500i32),
+        1u8 => (1u32, 50i32),
+        2u8 => (10u32, 500i32),
+        3u8 => (1u32, 50i32),
+        4u8 => (1u32, 50i32),
+        5u8 => (1u32, 50i32),
+        6u8 => (1u32, 50i32),
+        7u8 => (1u32, 5i32),
+        8u8 => (1u32, 5i32),
+        9u8 => (1u32, 5i32),
+        10u8 => (1u32, 5i32),
+        11u8 => (1u32, 50i32),
+        12u8 => (25u32, 5000i32),
+        13u8 => (1u32, 50i32),
+        14u8 => (1u32, 50i32),
+        15u8 => (1u32, 50i32),
+        16u8 => (1u32, 50i32),
+        17u8 => (0u32, 0i32),
+        18u8 => (30u32, 1500i32),
+        19u8 => (1u32, 250i32),
+        20u8 => (1u32, 5i32),
+        21u8 => (25u32, 5000i32),
+        22u8 => (25u32, 5000i32),
+        23u8 => (25u32, 5000i32),
+        24u8 => (20u32, 250i32),
+        25u8 => (10u32, 1000i32),
+        26u8 => (2u32, 100i32),
+        27u8 => (1u32, 50i32),
+        28u8 => (1u32, 50i32),
+        29u8 => (1u32, 25i32),
+        30u8 => (1u32, 1000i32),
+        31u8 => (25u32, 5000i32),
+        32u8 => (50u32, 1000i32),
+        33u8 => (50u32, 2000i32),
+        34u8 => (50u32, 500i32),
+        35u8 => (100u32, 5000i32),
+        36u8 => (100u32, 5000i32),
+        37u8 => (2u32, 250i32),
+        38u8 => (1u32, 250i32),
+        39u8 => (25u32, 450000i32),
+        40u8 => (25u32, 50000i32),
+        41u8 => (25u32, 50000i32),
+        42u8 => (25u32, 100000i32),
+        43u8 => (1u32, 100i32),
+        44u8 => (1u32, 1000i32),
+        45u8 => (1u32, 50000i32),
+        46u8 => (1u32, 5000i32),
+        47u8 => (10u32, 50000i32),
+        48u8 => (25u32, 100000i32),
+        _ => (0u32, 0i32),
+    }
+}
+
+/// Per-item range and cooldown parameters for one ability.
+@derive(Copy, Eq)
+pub struct AbilityParams {
+    /// Minimum slider/cycle value.
+    pub min_val: i32
+    /// Maximum slider/cycle value.
+    pub max_val: i32
+    /// Step increment.
+    pub step: i32
+    /// Default value.
+    pub default_val: i32
+    /// Active duration in ticks (`0` for instant/passive).
+    pub active_ticks: i32
+    /// Cooldown duration in ticks (`0` for no cooldown).
+    pub cooldown_ticks: i32
+}
+
+/// Returns the supported ability bitmask for a JDT tool, bow, armor, or wand hash.
+pub fn item_supported_abilities(h: u64) -> u64 {
+    if h == jdt_hash("blazejet_wand") { return ab_bit(AB_LAVAREPAIR) | ab_bit(AB_AIRBURST) }
+    if h == jdt_hash("voidshift_wand") { return ab_bit(AB_AIRBURST) | ab_bit(AB_VOIDSHIFT) }
+    if h == jdt_hash("eclipsegate_wand") { return ab_bit(AB_AIRBURST) | ab_bit(AB_VOIDSHIFT) | ab_bit(AB_ECLIPSEGATE) }
+    if h == jdt_hash("polymorphic_wand") { return ab_bit(AB_LAVAREPAIR) | ab_bit(AB_POLYMORPH_RANDOM) }
+    if h == jdt_hash("polymorphic_wand_v2") { return ab_bit(AB_POLYMORPH_RANDOM) | ab_bit(AB_POLYMORPH_TARGET) }
+    // Ferricore
+    if h == jdt_hash("ferricore_sword") { return ab_bit(AB_MOBSCANNER) }
+    if h == jdt_hash("ferricore_pickaxe") { return ab_bit(AB_ORESCANNER) | ab_bit(AB_OREMINER) }
+    if h == jdt_hash("ferricore_shovel") { return ab_bit(AB_SKYSWEEPER) | ab_bit(AB_LAWNMOWER) }
+    if h == jdt_hash("ferricore_axe") { return ab_bit(AB_TREEFELLER) | ab_bit(AB_LEAFBREAKER) }
+    if h == jdt_hash("bow_ferricore") { return ab_bit(AB_POTIONARROW) }
+    if h == jdt_hash("ferricore_helmet") { return ab_bit(AB_MINDFOG) }
+    if h == jdt_hash("ferricore_chestplate") { return ab_bit(AB_INVULNERABILITY) }
+    if h == jdt_hash("ferricore_leggings") { return ab_bit(AB_RUNSPEED) | ab_bit(AB_WALKSPEED) }
+    if h == jdt_hash("ferricore_boots") { return ab_bit(AB_STEPHEIGHT) | ab_bit(AB_JUMPBOOST) }
+    // Blazegold
+    let lr: u64 = ab_bit(AB_LAVAREPAIR)
+    if h == jdt_hash("blazegold_sword") { return lr | ab_bit(AB_MOBSCANNER) | ab_bit(AB_CAUTERIZEWOUNDS) | ab_bit(AB_SMOKER) }
+    if h == jdt_hash("blazegold_pickaxe") { return lr | ab_bit(AB_ORESCANNER) | ab_bit(AB_OREMINER) | ab_bit(AB_SMELTER) | ab_bit(AB_HAMMER) }
+    if h == jdt_hash("blazegold_shovel") { return lr | ab_bit(AB_SKYSWEEPER) | ab_bit(AB_LAWNMOWER) | ab_bit(AB_SMELTER) | ab_bit(AB_HAMMER) }
+    if h == jdt_hash("blazegold_axe") { return lr | ab_bit(AB_TREEFELLER) | ab_bit(AB_LEAFBREAKER) | ab_bit(AB_SMELTER) }
+    if h == jdt_hash("blazegold_hoe") { return lr | ab_bit(AB_HAMMER) }
+    if h == jdt_hash("bow_blazegold") { return lr | ab_bit(AB_POTIONARROW) | ab_bit(AB_SPLASH) }
+    if h == jdt_hash("blazegold_helmet") { return lr | ab_bit(AB_MINDFOG) | ab_bit(AB_STUPEFY) }
+    if h == jdt_hash("blazegold_chestplate") { return lr | ab_bit(AB_INVULNERABILITY) | ab_bit(AB_EXTINGUISH) }
+    if h == jdt_hash("blazegold_leggings") { return lr | ab_bit(AB_RUNSPEED) | ab_bit(AB_WALKSPEED) | ab_bit(AB_SWIMSPEED) }
+    if h == jdt_hash("blazegold_boots") { return lr | ab_bit(AB_STEPHEIGHT) | ab_bit(AB_JUMPBOOST) | ab_bit(AB_GROUNDSTOMP) }
+    // Celestigem
+    let dt: u64 = ab_bit(AB_DROPTELEPORT)
+    if h == jdt_hash("celestigem_sword") { return dt | ab_bit(AB_MOBSCANNER) | ab_bit(AB_CAUTERIZEWOUNDS) | ab_bit(AB_SMOKER) }
+    if h == jdt_hash("celestigem_pickaxe") { return dt | ab_bit(AB_ORESCANNER) | ab_bit(AB_OREMINER) | ab_bit(AB_SMELTER) | ab_bit(AB_HAMMER) }
+    if h == jdt_hash("celestigem_shovel") { return dt | ab_bit(AB_SKYSWEEPER) | ab_bit(AB_LAWNMOWER) | ab_bit(AB_SMELTER) | ab_bit(AB_HAMMER) }
+    if h == jdt_hash("celestigem_axe") { return dt | ab_bit(AB_TREEFELLER) | ab_bit(AB_LEAFBREAKER) | ab_bit(AB_SMELTER) }
+    if h == jdt_hash("celestigem_hoe") { return dt | ab_bit(AB_HAMMER) }
+    if h == jdt_hash("celestigem_paxel") {
+        return dt | ab_bit(AB_ORESCANNER) | ab_bit(AB_OREMINER) | ab_bit(AB_SKYSWEEPER) | ab_bit(AB_LAWNMOWER)
+            | ab_bit(AB_TREEFELLER) | ab_bit(AB_LEAFBREAKER) | ab_bit(AB_SMELTER) | ab_bit(AB_HAMMER)
+    }
+    if h == jdt_hash("bow_celestigem") { return ab_bit(AB_POTIONARROW) | ab_bit(AB_SPLASH) | ab_bit(AB_LINGERING) | ab_bit(AB_HOMING) }
+    if h == jdt_hash("celestigem_helmet") { return ab_bit(AB_MINDFOG) | ab_bit(AB_STUPEFY) | ab_bit(AB_NIGHTVISION) | ab_bit(AB_WATERBREATHING) }
+    if h == jdt_hash("celestigem_chestplate") { return ab_bit(AB_INVULNERABILITY) | ab_bit(AB_EXTINGUISH) | ab_bit(AB_ELYTRA) }
+    if h == jdt_hash("celestigem_leggings") { return ab_bit(AB_RUNSPEED) | ab_bit(AB_WALKSPEED) | ab_bit(AB_SWIMSPEED) | ab_bit(AB_DECOY) }
+    if h == jdt_hash("celestigem_boots") { return ab_bit(AB_STEPHEIGHT) | ab_bit(AB_JUMPBOOST) | ab_bit(AB_GROUNDSTOMP) | ab_bit(AB_NEGATEFALLDAMAGE) }
+    // Eclipse Alloy
+    let ib: u64 = ab_bit(AB_INSTABREAK)
+    if h == jdt_hash("eclipsealloy_sword") { return dt | ab_bit(AB_GLOWING) | ab_bit(AB_CAUTERIZEWOUNDS) | ab_bit(AB_SMOKER) }
+    if h == jdt_hash("eclipsealloy_pickaxe") { return dt | ib | ab_bit(AB_OREXRAY) | ab_bit(AB_OREMINER) | ab_bit(AB_SMELTER) | ab_bit(AB_HAMMER) }
+    if h == jdt_hash("eclipsealloy_shovel") { return dt | ib | ab_bit(AB_SKYSWEEPER) | ab_bit(AB_LAWNMOWER) | ab_bit(AB_SMELTER) | ab_bit(AB_HAMMER) }
+    if h == jdt_hash("eclipsealloy_axe") { return dt | ib | ab_bit(AB_TREEFELLER) | ab_bit(AB_LEAFBREAKER) | ab_bit(AB_SMELTER) }
+    if h == jdt_hash("eclipsealloy_hoe") { return dt | ab_bit(AB_HAMMER) }
+    if h == jdt_hash("eclipsealloy_paxel") {
+        return dt | ib | ab_bit(AB_OREXRAY) | ab_bit(AB_OREMINER) | ab_bit(AB_SKYSWEEPER) | ab_bit(AB_LAWNMOWER)
+            | ab_bit(AB_TREEFELLER) | ab_bit(AB_LEAFBREAKER) | ab_bit(AB_SMELTER) | ab_bit(AB_HAMMER)
+    }
+    if h == jdt_hash("bow_eclipsealloy") { return ab_bit(AB_POTIONARROW) | ab_bit(AB_SPLASH) | ab_bit(AB_LINGERING) | ab_bit(AB_HOMING) | ab_bit(AB_EPICARROW) | ab_bit(AB_PHASE) }
+    if h == jdt_hash("eclipsealloy_helmet") { return ab_bit(AB_MINDFOG) | ab_bit(AB_STUPEFY) | ab_bit(AB_NIGHTVISION) | ab_bit(AB_NOAI) | ab_bit(AB_DEBUFFREMOVER) | ab_bit(AB_WATERBREATHING) }
+    if h == jdt_hash("eclipsealloy_chestplate") { return ab_bit(AB_INVULNERABILITY) | ab_bit(AB_EXTINGUISH) | ab_bit(AB_ELYTRA) | ab_bit(AB_FLIGHT) | ab_bit(AB_LAVAIMMUNITY) | ab_bit(AB_DEATHPROTECTION) | ab_bit(AB_TIMEPROTECTION) }
+    if h == jdt_hash("eclipsealloy_leggings") { return ab_bit(AB_RUNSPEED) | ab_bit(AB_WALKSPEED) | ab_bit(AB_SWIMSPEED) | ab_bit(AB_DECOY) | ab_bit(AB_PHASE) }
+    if h == jdt_hash("eclipsealloy_boots") { return ab_bit(AB_STEPHEIGHT) | ab_bit(AB_JUMPBOOST) | ab_bit(AB_GROUNDSTOMP) | ab_bit(AB_NEGATEFALLDAMAGE) | ab_bit(AB_EARTHQUAKE) }
+    0u64
+}
+
+/// Returns the goo tier (`1..=4`) of a JDT tool/armor/bow/wand, or `0`.
+pub fn item_tier(h: u64) -> u8 {
+    if h == jdt_hash("ferricore_sword") || h == jdt_hash("ferricore_pickaxe") || h == jdt_hash("ferricore_shovel")
+        || h == jdt_hash("ferricore_axe") || h == jdt_hash("ferricore_hoe") || h == jdt_hash("bow_ferricore")
+        || h == jdt_hash("ferricore_helmet") || h == jdt_hash("ferricore_chestplate")
+        || h == jdt_hash("ferricore_leggings") || h == jdt_hash("ferricore_boots") { return 1u8 }
+    if h == jdt_hash("blazegold_sword") || h == jdt_hash("blazegold_pickaxe") || h == jdt_hash("blazegold_shovel")
+        || h == jdt_hash("blazegold_axe") || h == jdt_hash("blazegold_hoe") || h == jdt_hash("bow_blazegold")
+        || h == jdt_hash("blazegold_helmet") || h == jdt_hash("blazegold_chestplate")
+        || h == jdt_hash("blazegold_leggings") || h == jdt_hash("blazegold_boots")
+        || h == jdt_hash("blazejet_wand") || h == jdt_hash("polymorphic_wand") { return 2u8 }
+    if h == jdt_hash("celestigem_sword") || h == jdt_hash("celestigem_pickaxe") || h == jdt_hash("celestigem_shovel")
+        || h == jdt_hash("celestigem_axe") || h == jdt_hash("celestigem_hoe") || h == jdt_hash("celestigem_paxel")
+        || h == jdt_hash("bow_celestigem") || h == jdt_hash("celestigem_helmet") || h == jdt_hash("celestigem_chestplate")
+        || h == jdt_hash("celestigem_leggings") || h == jdt_hash("celestigem_boots")
+        || h == jdt_hash("voidshift_wand") { return 3u8 }
+    if h == jdt_hash("eclipsealloy_sword") || h == jdt_hash("eclipsealloy_pickaxe") || h == jdt_hash("eclipsealloy_shovel")
+        || h == jdt_hash("eclipsealloy_axe") || h == jdt_hash("eclipsealloy_hoe") || h == jdt_hash("eclipsealloy_paxel")
+        || h == jdt_hash("bow_eclipsealloy") || h == jdt_hash("eclipsealloy_helmet") || h == jdt_hash("eclipsealloy_chestplate")
+        || h == jdt_hash("eclipsealloy_leggings") || h == jdt_hash("eclipsealloy_boots")
+        || h == jdt_hash("eclipsegate_wand") || h == jdt_hash("polymorphic_wand_v2") { return 4u8 }
+    0u8
+}
+
+/// Returns `true` when `h` is a toggleable JDT item (tools, bows, armor, wands, pocket generator).
+pub fn item_is_toggleable(h: u64) -> bool {
+    item_tier(h) > 0u8 || h == jdt_hash("pocket_generator")
+}
+
+/// Returns `true` when `h` is one of the 22 JDT tools with an `_active` model variant.
+pub fn item_has_active_model(h: u64) -> bool {
+    h == jdt_hash("ferricore_sword") || h == jdt_hash("ferricore_pickaxe") || h == jdt_hash("ferricore_shovel") || h == jdt_hash("ferricore_axe") || h == jdt_hash("ferricore_hoe")
+        || h == jdt_hash("blazegold_sword") || h == jdt_hash("blazegold_pickaxe") || h == jdt_hash("blazegold_shovel") || h == jdt_hash("blazegold_axe") || h == jdt_hash("blazegold_hoe")
+        || h == jdt_hash("celestigem_sword") || h == jdt_hash("celestigem_pickaxe") || h == jdt_hash("celestigem_shovel") || h == jdt_hash("celestigem_axe") || h == jdt_hash("celestigem_hoe") || h == jdt_hash("celestigem_paxel")
+        || h == jdt_hash("eclipsealloy_sword") || h == jdt_hash("eclipsealloy_pickaxe") || h == jdt_hash("eclipsealloy_shovel") || h == jdt_hash("eclipsealloy_axe") || h == jdt_hash("eclipsealloy_hoe") || h == jdt_hash("eclipsealloy_paxel")
+}
+
+/// Returns the hoe tier (`1..=4`) if `h` is a JDT hoe, else `0`.
+pub fn item_hoe_tier(h: u64) -> u8 {
+    if h == jdt_hash("ferricore_hoe") { 1u8 }
+    else if h == jdt_hash("blazegold_hoe") { 2u8 }
+    else if h == jdt_hash("celestigem_hoe") { 3u8 }
+    else if h == jdt_hash("eclipsealloy_hoe") { 4u8 }
+    else { 0u8 }
+}
+
+/// Returns the `AbilityParams` for `(item_hash, ab)`.
+pub fn item_ability_params(h: u64, ab: u8) -> AbilityParams {
+    let t: u8 = item_tier(h)
+    if ab == AB_AIRBURST {
+        let mx: i32 = if t == 4u8 { 8i32 } else if t == 3u8 { 4i32 } else { 2i32 }
+        return AbilityParams { min_val: 1i32, max_val: mx, step: 1i32, default_val: mx, active_ticks: 0i32, cooldown_ticks: 0i32 }
+    }
+    if ab == AB_VOIDSHIFT {
+        let mx: i32 = if t == 4u8 { 60i32 } else { 30i32 }
+        return AbilityParams { min_val: 1i32, max_val: mx, step: 1i32, default_val: mx, active_ticks: 0i32, cooldown_ticks: 0i32 }
+    }
+    if ab == AB_ECLIPSEGATE {
+        return AbilityParams { min_val: 1i32, max_val: 20i32, step: 1i32, default_val: 20i32, active_ticks: 0i32, cooldown_ticks: 0i32 }
+    }
+    if ab == AB_HAMMER {
+        let mx: i32 = if t == 4u8 { 7i32 } else if t == 3u8 { 5i32 } else { 3i32 }
+        return AbilityParams { min_val: 3i32, max_val: mx, step: 2i32, default_val: 3i32, active_ticks: 0i32, cooldown_ticks: 0i32 }
+    }
+    if ab == AB_RUNSPEED || ab == AB_WALKSPEED || ab == AB_SWIMSPEED || ab == AB_JUMPBOOST {
+        let mx: i32 = if t == 4u8 { 5i32 } else if t == 3u8 { 3i32 } else if t == 2u8 { 2i32 } else { 1i32 }
+        return AbilityParams { min_val: 1i32, max_val: mx, step: 1i32, default_val: if ab == AB_JUMPBOOST { mx } else { 1i32 }, active_ticks: 0i32, cooldown_ticks: 0i32 }
+    }
+    if ab == AB_GROUNDSTOMP {
+        let mx: i32 = if t == 4u8 { 5i32 } else if t == 3u8 { 3i32 } else { 2i32 }
+        return AbilityParams { min_val: 1i32, max_val: mx, step: 1i32, default_val: mx, active_ticks: 0i32, cooldown_ticks: 200i32 }
+    }
+    if ab == AB_INVULNERABILITY {
+        let cd: i32 = if t == 4u8 { 400i32 } else if t == 3u8 { 600i32 } else { 1200i32 }
+        return AbilityParams { min_val: 1i32, max_val: 1i32, step: 1i32, default_val: 1i32, active_ticks: 200i32, cooldown_ticks: cd }
+    }
+    if ab == AB_EXTINGUISH {
+        let cd: i32 = if t == 4u8 { 40i32 } else if t == 3u8 { 100i32 } else { 200i32 }
+        return AbilityParams { min_val: 1i32, max_val: 1i32, step: 1i32, default_val: 1i32, active_ticks: 0i32, cooldown_ticks: cd }
+    }
+    if ab == AB_STUPEFY {
+        let cd: i32 = if t == 4u8 { 200i32 } else if t == 3u8 { 400i32 } else { 600i32 }
+        return AbilityParams { min_val: 1i32, max_val: 1i32, step: 1i32, default_val: 1i32, active_ticks: 100i32, cooldown_ticks: cd }
+    }
+    if ab == AB_DECOY {
+        let cd: i32 = if t == 4u8 { 1200i32 } else { 2400i32 }
+        return AbilityParams { min_val: 1i32, max_val: 1i32, step: 1i32, default_val: 1i32, active_ticks: 200i32, cooldown_ticks: cd }
+    }
+    if ab == AB_CAUTERIZEWOUNDS {
+        return AbilityParams { min_val: 1i32, max_val: 1i32, step: 1i32, default_val: 1i32, active_ticks: 0i32, cooldown_ticks: 1200i32 }
+    }
+    if ab == AB_DEATHPROTECTION {
+        return AbilityParams { min_val: 1i32, max_val: 1i32, step: 1i32, default_val: 1i32, active_ticks: 0i32, cooldown_ticks: 6000i32 }
+    }
+    if ab == AB_DEBUFFREMOVER {
+        return AbilityParams { min_val: 1i32, max_val: 1i32, step: 1i32, default_val: 1i32, active_ticks: 0i32, cooldown_ticks: 400i32 }
+    }
+    if ab == AB_EARTHQUAKE {
+        return AbilityParams { min_val: 1i32, max_val: 1i32, step: 1i32, default_val: 1i32, active_ticks: 200i32, cooldown_ticks: 800i32 }
+    }
+    if ab == AB_NOAI {
+        return AbilityParams { min_val: 1i32, max_val: 1i32, step: 1i32, default_val: 1i32, active_ticks: 0i32, cooldown_ticks: 2400i32 }
+    }
+    if ab == AB_EPICARROW {
+        return AbilityParams { min_val: 1i32, max_val: 1i32, step: 1i32, default_val: 1i32, active_ticks: 200i32, cooldown_ticks: 2400i32 }
+    }
+    AbilityParams { min_val: 1i32, max_val: 1i32, step: 1i32, default_val: 1i32, active_ticks: 0i32, cooldown_ticks: 0i32 }
+}
+
+/// Returns the FE capacity of a JDT item (`0` if not FE-powered).
+pub fn item_max_energy(h: u64, cfg: JdtConfig) -> i32 {
+    if h == jdt_hash("pocket_generator") { return cfg.pocket_gen_max_fe }
+    if h == jdt_hash("portalgun") { return cfg.portal_gun_v1_rf_cap }
+    if h == jdt_hash("portalgun_v2") { return cfg.portal_gun_v2_rf_cap }
+    if h == jdt_hash("time_wand") { return cfg.time_wand_rf_cap }
+    if h == jdt_hash("polymorphic_wand_v2") { return cfg.poly_wand_v2_fe_cap }
+    if h == jdt_hash("eclipsegate_wand") { return FE_CAP_ECLIPSEGATE_WAND }
+    let t: u8 = item_tier(h)
+    if t == 3u8 { return FE_CAP_CELESTIGEM }
+    if t == 4u8 { return FE_CAP_ECLIPSE }
+    0i32
+}
+
+/// Returns the fluid capacity in mB of a JDT fluid-holding item (`0` if none).
+pub fn item_max_fluid(h: u64, cfg: JdtConfig) -> i32 {
+    if h == jdt_hash("fluid_canister") { return FLUID_CANISTER_MAX_MB }
+    if h == jdt_hash("time_wand") { return TIME_WAND_MAX_MB }
+    if h == jdt_hash("portalgun_v2") { return PORTAL_GUN_V2_MAX_MB }
+    if h == jdt_hash("polymorphic_wand") { return cfg.poly_wand_max_fluid }
+    if h == jdt_hash("polymorphic_wand_v2") { return cfg.poly_wand_v2_max_fluid }
+    0i32
+}
+
+/// Exact vanilla XP required to go from `level` to `level + 1`.
+@budget(max_heap_allocs: 0)
+pub fn xp_for_next_level(level: i32) -> i64 {
+    if level < 0i32 { return 7i64 }
+    let l: i64 = level.to_i64()
+    if level <= 15i32 { 2i64 * l + 7i64 }
+    else if level <= 30i32 { 5i64 * l - 38i64 }
+    else { 9i64 * l - 158i64 }
+}
+
+/// Exact total vanilla XP at the start of `level` (clamped to `i32::MAX`).
+@budget(max_heap_allocs: 0)
+pub fn xp_total_for_level(level: i32) -> i64 {
+    if level <= 0i32 { return 0i64 }
+    if level > 21863i32 { return 0x7FFF_FFFFi64 }
+    let l: i64 = level.to_i64()
+    let v: i64 = if level <= 16i32 {
+        l * l + 6i64 * l
+    } else if level <= 31i32 {
+        (5i64 * l * l - 81i64 * l + 720i64) / 2i64
+    } else {
+        (9i64 * l * l - 325i64 * l + 4440i64) / 2i64
+    }
+    if v > 0x7FFF_FFFFi64 { 0x7FFF_FFFFi64 } else { v }
+}
+
+/// Exact integer level corresponding to `total_xp` points.
+@budget(max_heap_allocs: 0)
+pub fn level_for_total_xp(total_xp: i32) -> i32 {
+    if total_xp <= 0i32 { return 0i32 }
+    let target: i64 = total_xp.to_i64()
+    let lo: i32 = 0i32
+    let hi: i32 = 21863i32
+    while lo < hi {
+        let mid: i32 = lo + (hi - lo + 1i32) / 2i32
+        if xp_total_for_level(mid) <= target {
+            lo = mid
+        } else {
+            hi = mid - 1i32
+        }
+    }
+    lo
+}
+
+/// Formats an `i64` with comma thousands separators (for example `1,000,000`).
+pub fn fmt_int(v: i64) -> str {
+    let neg: bool = v < 0i64
+    let u: u64 = if neg { (0i64 - (v + 1i64)).to_u64() + 1u64 } else { v.to_u64() }
+    let raw: str = "${u}"
+    let n: u64 = raw.len()
+    if n <= 3u64 {
+        return if neg { "-${raw}" } else { raw }
+    }
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(n + n / 3u64 + 1u64)
+    if neg { out.push_byte(45u8) }
+    let i: u64 = 0u64
+    while i < n {
+        if i > 0u64 && ((n - i) % 3u64) == 0u64 {
+            out.push_byte(44u8)
+        }
+        out.push_byte(raw.byte(i))
+        i += 1u64
+    }
+    try { out.to_str()? } catch { std.Malformed { .. } => raw }
+}
+
+/// Deterministic xorshift64* PRNG step.
+@budget(max_heap_allocs: 0)
+@overflow(wrap)
+pub fn rng_next(mut state: u64) -> u64 {
+    let x: u64 = if state == 0u64 { 0x9E37_79B9_7F4A_7C15u64 } else { state }
+    x = x ^ (x >> 12u64)
+    x = x ^ (x << 25u64)
+    x = x ^ (x >> 27u64)
+    state = x
+    x * 0x2545_F491_4F6C_DD1Du64
+}

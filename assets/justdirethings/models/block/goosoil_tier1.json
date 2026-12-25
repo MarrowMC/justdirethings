@@ -1,0 +1,8 @@
+{
+  "parent": "minecraft:block/template_cube_bottom_top_indented",
+  "textures": {
+    "bottom": "justdirethings:block/goosoilside_tier1",
+    "side": "justdirethings:block/goosoilside_tier1",
+    "top": "justdirethings:block/goofarmland_tier1"
+  }
+}

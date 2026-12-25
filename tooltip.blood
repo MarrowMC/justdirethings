@@ -1,0 +1,138 @@
+namespace justdirethings
+
+// `HOOK_ITEM_TOOLTIP` formatter for all stateful and notable JDT items.
+
+priv const TT_GRAY: u32 = 0xAAAA_AAFFu32
+priv const TT_DARK_GRAY: u32 = 0x7777_77FFu32
+priv const TT_GREEN: u32 = 0x55FF_55FFu32
+priv const TT_RED: u32 = 0xFF55_55FFu32
+priv const TT_AQUA: u32 = 0x55FF_FFFFu32
+priv const TT_GOLD: u32 = 0xFFAA_00FFu32
+priv const TT_YELLOW: u32 = 0xFFFF_55FFu32
+
+/// Appends JDT tooltip lines for the active `TooltipContext`.
+pub fn emit_item_tooltip(ctx: marrow.TooltipContext, cfg: JdtConfig, shift_down: bool) needs { marrow.Ui, marrow.WorldRead } {
+    let lines: Vec<(str, u32)> = build_jdt_tooltip_lines(ctx.item_hash, ctx.meta_id, cfg, shift_down)
+    let i: u64 = 0u64
+    while i < lines.len() {
+        let _ = marrow.Ui.tooltip_add_line(lines[i].0, lines[i].1, 0u8)
+        i += 1u64
+    }
+}
+
+/// Builds JDT-specific tooltip lines for `(item_hash, meta_id)` (shared with `MarrowScreen` hover tooltips).
+pub fn build_jdt_tooltip_lines(h: u64, meta_id: u32, cfg: JdtConfig, shift_down: bool) -> Vec<(str, u32)> needs { marrow.WorldRead } {
+    let out: Vec<(str, u32)> = Vec.new<(str, u32)>()
+    if h == 0u64 { return out }
+
+    // Goo blocks: revive hint.
+    let gt: u8 = goo_tier_from_hash(h)
+    if gt > 0u8 {
+        let hint: str = match gt {
+            1u8 => "Feed: Sugar or Rotten Flesh",
+            2u8 => "Feed: Nether Wart or Blaze Powder",
+            3u8 => "Feed: Chorus Fruit or Ender Pearl",
+            _ => "Feed: Sculk or Sculk Catalyst",
+        }
+        out.push(("Tier ${gt} Goo (Speed ${goo_counter_reducer(gt)}x)", TT_GREEN))
+        out.push((hint, TT_GRAY))
+        return out
+    }
+
+    // JDT coals: burn multiplier.
+    let cm: i32 = jdt_coal_multiplier(h)
+    if cm > 0i32 {
+        let (bt, _m, _r): (i32, i32, u64) = fuel_info(h)
+        out.push(("Burn Speed: ${cm}x (${fmt_int((bt / 200i32).to_i64())} items)", TT_GOLD))
+        return out
+    }
+
+    // Upgrade items.
+    if ab_from_upgrade_hash(h) is .Some(ab) {
+        out.push(("Ability Upgrade: ${ab_label(ab)}", TT_AQUA))
+        if !cfg.ability_enabled(ab) {
+            out.push(("Disabled in config", TT_RED))
+        }
+        return out
+    }
+
+    // Time crystal budding block.
+    if h == jdt_hash("time_crystal_budding_block") {
+        out.push(("Attune: Overworld -> Nether -> End", TT_AQUA))
+        return out
+    }
+
+    let max_fe: i32 = item_max_energy(h, cfg)
+    let max_fl: i32 = item_max_fluid(h, cfg)
+    let is_fc: bool = h == jdt_hash("fuel_canister")
+    let is_pc: bool = h == jdt_hash("potion_canister")
+    let is_wr: bool = h == jdt_hash("ferricore_wrench")
+    let is_tot: bool = h == jdt_hash("totem_of_death_recall")
+    let is_cop: bool = h == jdt_hash("machinesettingscopier")
+    let is_tog: bool = item_is_toggleable(h)
+    if max_fe == 0i32 && max_fl == 0i32 && !is_fc && !is_pc && !is_wr && !is_tot && !is_cop && !is_tog {
+        return out
+    }
+
+    let d: JdtItemData = read_item_data_live(meta_id)
+
+    if is_tog {
+        if d.enabled {
+            out.push(("Enabled (Press V to toggle)", TT_GREEN))
+        } else {
+            out.push(("Disabled (Press V to toggle)", TT_RED))
+        }
+    }
+    if max_fe > 0i32 {
+        out.push(("Energy: ${fmt_int(d.energy.to_i64())} / ${fmt_int(max_fe.to_i64())} FE", TT_GREEN))
+    }
+    if max_fl > 0i32 {
+        let fnm: str = if d.fluid_mb > 0i32 { fluid_display_name(d.fluid_kind) } else { "Empty" }
+        out.push(("Fluid: ${fnm} (${fmt_int(d.fluid_mb.to_i64())} / ${fmt_int(max_fl.to_i64())} mB)", TT_AQUA))
+    }
+    if is_fc {
+        if shift_down {
+            out.push(("Fuel: ${fmt_int(d.fuel_ticks.to_i64())} / ${fmt_int(cfg.fuel_canister_max_fuel.to_i64())} ticks", TT_AQUA))
+        } else {
+            let items: i64 = d.fuel_ticks.to_i64() / 200i64
+            out.push(("Fuel: ${fmt_int(items)} items (Shift for ticks)", TT_AQUA))
+        }
+        if d.fuel_ticks > 0i32 && d.fuel_mult_c > 100i32 {
+            let whole: i32 = d.fuel_mult_c / 100i32
+            let frac: i32 = (d.fuel_mult_c % 100i32) / 10i32
+            out.push(("Burn Multiplier: ${whole}.${frac}x", TT_GOLD))
+        }
+    }
+    if is_pc {
+        out.push(("Potion: ${fmt_int(d.potion_mb.to_i64())} / ${POTION_CANISTER_MAX_MB} mB", TT_AQUA))
+    }
+    if (is_wr || is_tot || d.has_ability(h, AB_DROPTELEPORT)) && d.has_bound {
+        out.push(("Bound: dim ${d.bound_pos.dim} [${d.bound_pos.x}, ${d.bound_pos.y}, ${d.bound_pos.z}]", TT_YELLOW))
+    } else if is_tot {
+        out.push(("Keep in inventory on death to bind", TT_GRAY))
+    }
+    if is_cop {
+        if d.copied.valid {
+            out.push(("Settings copied (RMB to paste)", TT_GREEN))
+        } else {
+            out.push(("Sneak+RMB machine to copy", TT_GRAY))
+        }
+    }
+    if h == jdt_hash("portalgun_v2") && d.selected_fav >= 0i32 && d.selected_fav.to_u64() < d.favorites.len() {
+        let nm: str = d.favorites[d.selected_fav.to_u64()].name.clone()
+        out.push(("Target: ${nm}", TT_GREEN))
+    }
+    let sup: u64 = item_supported_abilities(h)
+    if sup != 0u64 {
+        let ab: u8 = 0u8
+        while ab < 49u8 {
+            if d.has_ability(h, ab) {
+                let on: bool = (d.enabled_ab & ab_bit(ab)) != 0u64
+                let st_s: str = if on { "ON" } else { "OFF" }
+                out.push((" ${ab_label(ab)}: ${st_s}", if on { TT_AQUA } else { TT_DARK_GRAY }))
+            }
+            ab += 1u8
+        }
+    }
+    out
+}

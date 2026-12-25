@@ -1,0 +1,459 @@
+namespace justdirethings
+
+// Unit, codec, property/conservation-fuzz, smithing-evaluator, and `@budget` tests
+// for the unofficial Marrow port of Just Dire Things (1.6.11).
+
+test "test_mcnt_counts_and_decode" {
+    let raw: Vec<u8> = build_content_defs()
+    assert raw.len() > 256u64
+    let .Ok(v) = content.ContentPackView.open(raw.view_of()) else {
+        assert false
+        return
+    }
+    // 40 BLOCKS + 17 SIDEDBLOCKS + 11 FLUID_BLOCKS = 68 blocks
+    assert v.count(content.TBL_BLOCK) == 68u32
+    // 55 block-items + 34 standalone + 11 buckets + 22 tools + 4 bows + 16 armors + 44 upgrades = 186 items
+    assert v.count(content.TBL_ITEM) == 186u32
+    // 11 unified 26.4.1 fluids
+    assert v.count(content.TBL_FLUID) == 11u32
+    // 4 registered entities (1 ENT_NON_LIVING guarded by GAP-EXP-00)
+    assert v.count(content.TBL_ENTITY) == 4u32
+    // 4 sounds, 2 keybinds, 1 creative tab
+    assert v.count(content.TBL_SOUND) == 4u32
+    assert v.count(content.TBL_KEYBIND) == 2u32
+    assert v.count(content.TBL_CREATIVE_TAB) == 1u32
+    assert v.fluid_extras_count() == 11u32
+}
+
+test "test_goo_spread_all_15_recipes" {
+    // Tier gating
+    assert match_goo_spread("minecraft:iron_block", 0u8, false).is_none()
+    assert match_goo_spread("minecraft:iron_block", 1u8, false).is_some()
+    assert match_goo_spread("minecraft:coal_block", 1u8, false).is_some()
+    assert match_goo_spread("justdirethings:charcoal", 1u8, false).is_some()
+    assert match_goo_spread("other:charcoal_block", 1u8, true).is_some()
+    assert match_goo_spread("minecraft:gold_block", 1u8, false).is_none()
+    assert match_goo_spread("minecraft:gold_block", 2u8, false).is_some()
+    assert match_goo_spread("justdirethings:coalblock_t1", 2u8, false).is_some()
+    assert match_goo_spread("justdirethings:unrefined_t2_fluid_block[level=0]", 2u8, false).is_some()
+    assert match_goo_spread("justdirethings:unrefined_t2_fluid_block[level=1]", 4u8, false).is_none()
+    assert match_goo_spread("minecraft:diamond_block", 2u8, false).is_none()
+    assert match_goo_spread("minecraft:diamond_block", 3u8, false).is_some()
+    assert match_goo_spread("justdirethings:coalblock_t2", 3u8, false).is_some()
+    assert match_goo_spread("justdirethings:unrefined_t3_fluid_block[level=0]", 3u8, false).is_some()
+    assert match_goo_spread("justdirethings:unstable_portal_fluid_block[level=0]", 3u8, false).is_some()
+    assert match_goo_spread("minecraft:netherite_block", 3u8, false).is_none()
+    assert match_goo_spread("minecraft:netherite_block", 4u8, false).is_some()
+    assert match_goo_spread("justdirethings:coalblock_t3", 4u8, false).is_some()
+    assert match_goo_spread("justdirethings:unrefined_t4_fluid_block[level=0]", 4u8, false).is_some()
+    assert match_goo_spread("minecraft:budding_amethyst", 4u8, false).is_some()
+    assert match_goo_spread("justdirethings:time_crystal_block", 4u8, false).is_some()
+}
+
+test "test_fluid_drop_all_6_recipes" {
+    assert match_fluid_drop(.Water, jdt_hash("polymorphic_catalyst")) == .Polymorphic
+    assert match_fluid_drop(.Polymorphic, jdt_hash("time_crystal")) == .Time
+    assert match_fluid_drop(.Polymorphic, jdt_hash("coal_t2")) == .UnrefinedT2
+    assert match_fluid_drop(.Polymorphic, jdt_hash("portal_fluid_catalyst")) == .UnstablePortal
+    assert match_fluid_drop(.RefinedT2, jdt_hash("coal_t3")) == .UnrefinedT3
+    assert match_fluid_drop(.RefinedT3, jdt_hash("coal_t4")) == .UnrefinedT4
+    assert match_fluid_drop(.Water, jdt_hash("coal_t2")) == .None
+    assert match_fluid_drop(.Lava, jdt_hash("polymorphic_catalyst")) == .None
+}
+
+test "test_ability_and_paxel_smithing_evaluators" {
+    let cfg: JdtConfig = JdtConfig.default()
+    // Valid upgrade install
+    let r1: Option<(u64, u64)> = eval_ability_smithing(0u64, jdt_hash("blazegold_axe"), jdt_hash("upgrade_smelter"), 0u64, 0u64, cfg)
+    assert r1.is_some()
+    let (inst, en): (u64, u64) = r1 ?? (0u64, 0u64)
+    assert (inst & ab_bit(AB_SMELTER)) != 0u64
+    assert (en & ab_bit(AB_SMELTER)) != 0u64
+    // Duplicate rejected
+    assert eval_ability_smithing(0u64, jdt_hash("blazegold_axe"), jdt_hash("upgrade_smelter"), inst, en, cfg).is_none()
+    // Non-empty template rejected
+    assert eval_ability_smithing(jdt_hash("template_blazegold"), jdt_hash("blazegold_axe"), jdt_hash("upgrade_smelter"), 0u64, 0u64, cfg).is_none()
+    // Unsupported ability rejected
+    assert eval_ability_smithing(0u64, jdt_hash("ferricore_axe"), jdt_hash("upgrade_smelter"), 0u64, 0u64, cfg).is_none()
+    // Config-disabled ability rejected
+    let cfg2: JdtConfig = cfg
+    cfg2.enabled_abilities = cfg2.enabled_abilities & (0xFFFF_FFFF_FFFF_FFFFu64 ^ ab_bit(AB_SMELTER))
+    assert eval_ability_smithing(0u64, jdt_hash("blazegold_axe"), jdt_hash("upgrade_smelter"), 0u64, 0u64, cfg2).is_none()
+    // Paxel merges abilities & clamps FE
+    let px: Option<(u64, u64, u64, i32)> = eval_paxel_smithing(
+        jdt_hash("celestigem_pickaxe"), jdt_hash("celestigem_axe"), jdt_hash("celestigem_shovel"),
+        ab_bit(AB_OREMINER), ab_bit(AB_TREEFELLER), ab_bit(AB_LAWNMOWER),
+        ab_bit(AB_OREMINER), 0u64, ab_bit(AB_LAWNMOWER),
+        6000i32, 6000i32, 1000i32,
+    )
+    let .Some((oh, mi, me, mfe)) = px else {
+        assert false
+        return
+    }
+    assert oh == jdt_hash("celestigem_paxel")
+    assert mi == (ab_bit(AB_OREMINER) | ab_bit(AB_TREEFELLER) | ab_bit(AB_LAWNMOWER))
+    assert me == (ab_bit(AB_OREMINER) | ab_bit(AB_LAWNMOWER))
+    assert mfe == FE_CAP_CELESTIGEM
+    // Count all 43 upgrade-requiring abilities + 6 innate = 49
+    let up_cnt: u32 = 0u32
+    let ab: u8 = 0u8
+    while ab < 49u8 {
+        if ab_requires_upgrade(ab) {
+            assert ab_from_upgrade_hash(jdt_hash(ab_upgrade_path(ab))) == .Some(ab)
+            up_cnt += 1u32
+        }
+        ab += 1u8
+    }
+    assert up_cnt == 43u32
+}
+
+test "test_item_data_mcp1_roundtrip_and_fuel_canister" {
+    let cfg: JdtConfig = JdtConfig.default()
+    let d: JdtItemData = JdtItemData.default()
+    d.enabled = false
+    d.energy = 42000i32
+    d.installed_ab = ab_bit(AB_HAMMER) | ab_bit(AB_OREMINER)
+    d.enabled_ab = ab_bit(AB_HAMMER)
+    d.set_ab_value(jdt_hash("eclipsealloy_pickaxe"), AB_HAMMER, 7i32)
+    d.has_bound = true
+    d.bound_pos = BlockCoord.new(-1i32, 10i32, 64i32, -20i32)
+    d.favorites.push(PortalFavorite { name: "Base".clone(), pos: BlockCoord.new(0i32, 1i32, 2i32, 3i32), facing: DIR_UP })
+    d.selected_fav = 0i32
+    let .Some(mcp) = build_item_mcp1_overlay(jdt_hash("eclipsealloy_pickaxe"), d, cfg) else {
+        assert false
+        return
+    }
+    let d2: JdtItemData = read_item_data_from_mcp1(mcp.view_of())
+    assert !d2.enabled
+    assert d2.energy == 42000i32
+    assert d2.ab_value(jdt_hash("eclipsealloy_pickaxe"), AB_HAMMER) == 7i32
+    assert d2.has_bound && d2.bound_pos.dim == -1i32 && d2.bound_pos.z == -20i32
+    assert d2.favorites.len() == 1u64 && d2.favorites[0u64].name == "Base"
+
+    // Fuel canister weighted multiplier + exact conservation
+    let fc: JdtItemData = JdtItemData.default()
+    assert fuel_canister_add(mut fc, 1000i32, 2i32, 10000i32) == 1000i32
+    assert fuel_canister_add(mut fc, 1000i32, 4i32, 10000i32) == 1000i32
+    assert fc.fuel_ticks == 2000i32
+    assert fc.fuel_mult_c == 300i32
+    let (taken, mult): (i32, i32) = fuel_canister_consume(mut fc, 200i32)
+    assert taken == 200i32 && mult == 3i32 && fc.fuel_ticks == 1800i32
+    // Overflow cap
+    assert fuel_canister_add(mut fc, 99999i32, 1i32, 10000i32) == 8200i32
+    assert fc.fuel_ticks == 10000i32
+}
+
+test "test_world_save_roundtrip_and_corrupt_rejection" {
+    let w: JdtWorld = JdtWorld.new()
+    let g: GooNode = GooNode.new(BlockCoord.new(0i32, 5i32, 64i32, -3i32), 3u8, true)
+    g.counters[2u64] = 1234i32
+    g.durations[2u64] = 4800i32
+    w.goos.push(g)
+    let m: MachineNode = MachineNode.new(BlockCoord.new(0i32, 6i32, 64i32, -3i32), .GeneratorT1, DIR_NORTH, 11u64, 22u64)
+    m.energy = 123456i32
+    m.items[0u64] = JdtStack { item_hash: jdt_hash("coal_t2"), count: 17u32, meta_id: 9u32 }
+    w.machines.push(move m)
+    w.portals.push(PortalNode { gun_id: 7u64, is_primary: true, is_advanced: true, pos: BlockCoord.new(1i32, 0i32, 70i32, 0i32), facing: DIR_EAST })
+    w.accels.push(TimeAccelNode { pos: BlockCoord.new(0i32, 5i32, 64i32, -3i32), speed_exp: 4u8, ticks_left: 300u32 })
+
+    let blob: Vec<u8> = encode_world(w)
+    let .Some(w2) = decode_world(blob.view_of()) else {
+        assert false
+        return
+    }
+    assert w2.goos.len() == 1u64 && w2.goos[0u64].alive && w2.goos[0u64].counters[2u64] == 1234i32
+    assert w2.machines.len() == 1u64 && w2.machines[0u64].energy == 123456i32
+    assert w2.machines[0u64].items[0u64].count == 17u32 && w2.machines[0u64].items[0u64].meta_id == 9u32
+    assert w2.portals.len() == 1u64 && w2.portals[0u64].gun_id == 7u64
+    assert w2.accels.len() == 1u64 && w2.accels[0u64].speed_exp == 4u8
+
+    // Every truncation fails closed without trapping.
+    let cut: u64 = 0u64
+    while cut < blob.len() {
+        assert decode_world(blob[0u64..cut]).is_none()
+        cut += 7u64
+    }
+    // Trailing byte fails closed.
+    let extra: Vec<u8> = blob.clone()
+    extra.push(0u8)
+    assert decode_world(extra.view_of()).is_none()
+    // Bad magic fails closed.
+    let bad: Vec<u8> = blob.clone()
+    bad[0u64] = 0xFFu8
+    assert decode_world(bad.view_of()).is_none()
+}
+
+test "test_slot_click_conservation_fuzz" {
+    let rng: u64 = 0x1234_5678_9ABC_DEF0u64
+    let slots: [JdtStack; 6] = [
+        JdtStack { item_hash: 100u64, count: 40u32, meta_id: 1u32 },
+        JdtStack { item_hash: 100u64, count: 30u32, meta_id: 1u32 },
+        JdtStack { item_hash: 100u64, count: 10u32, meta_id: 2u32 },
+        JdtStack { item_hash: 200u64, count: 15u32, meta_id: 0u32 },
+        JdtStack.empty(),
+        JdtStack.empty(),
+    ]
+    let carried: JdtStack = JdtStack.empty()
+    let step: u32 = 0u32
+    while step < 500u32 {
+        let idx: u64 = rng_next(mut rng) % 6u64
+        let btn: u8 = (rng_next(mut rng) & 1u64).to_u8()
+        let allow: bool = (rng_next(mut rng) % 4u64) != 0u64
+        let ms: u32 = if (rng_next(mut rng) & 1u64) == 0u64 { 64u32 } else { 16u32 }
+        let (ns, nc): (JdtStack, JdtStack) = apply_slot_click(slots[idx], carried, btn, ms, allow)
+        slots[idx] = ns
+        carried = nc
+        // Verify exact conservation of all 3 distinct (item_hash, meta_id) buckets.
+        let c1: u32 = if carried.item_hash == 100u64 && carried.meta_id == 1u32 { carried.count } else { 0u32 }
+        let c2: u32 = if carried.item_hash == 100u64 && carried.meta_id == 2u32 { carried.count } else { 0u32 }
+        let c3: u32 = if carried.item_hash == 200u64 && carried.meta_id == 0u32 { carried.count } else { 0u32 }
+        let k: u64 = 0u64
+        while k < 6u64 {
+            let s: JdtStack = slots[k]
+            if s.item_hash == 100u64 && s.meta_id == 1u32 { c1 += s.count }
+            if s.item_hash == 100u64 && s.meta_id == 2u32 { c2 += s.count }
+            if s.item_hash == 200u64 && s.meta_id == 0u32 { c3 += s.count }
+            k += 1u64
+        }
+        assert c1 == 70u32
+        assert c2 == 10u32
+        assert c3 == 15u32
+        step += 1u32
+    }
+}
+
+test "test_net_c2s_roundtrip_and_spoof_rejection" {
+    let p: Vec<u8> = encode_c2s(.SlotClick { zone: 1u8, slot: 12u16, button: 1u8, shift: true })
+    assert decode_c2s(p.view_of()).is_some()
+    // Trailing byte rejected
+    let p2: Vec<u8> = p.clone()
+    p2.push(0u8)
+    assert decode_c2s(p2.view_of()).is_none()
+    // Out-of-range slot / zone / button rejected
+    let bad_slot: Vec<u8> = encode_c2s(.SlotClick { zone: 0u8, slot: 99u16, button: 0u8, shift: false })
+    assert decode_c2s(bad_slot.view_of()).is_none()
+    let bad_zone: Vec<u8> = encode_c2s(.SlotClick { zone: 9u8, slot: 0u16, button: 0u8, shift: false })
+    assert decode_c2s(bad_zone.view_of()).is_none()
+    // Empty and unknown tag rejected
+    let empty: [u8; 0] = []
+    assert decode_c2s(empty).is_none()
+    let unk: [u8; 1] = [250u8]
+    assert decode_c2s(unk).is_none()
+    // Oversized packet rejected
+    let huge: Vec<u8> = Vec.filled<u8>(MAX_C2S_BYTES + 1u64, 1u8)
+    assert decode_c2s(huge.view_of()).is_none()
+}
+
+test "test_hot_paths_zero_alloc" {
+    run_hot_paths_zero_alloc()
+}
+
+@budget(max_heap_allocs: 0)
+priv fn run_hot_paths_zero_alloc() {
+    let c: BlockCoord = BlockCoord.new(0i32, 10i32, 64i32, -5i32).offset(DIR_EAST)
+    assert c.x == 11i32
+    assert dir_opposite(DIR_NORTH) == DIR_SOUTH
+    assert goo_counter_reducer(4u8) == 10i32
+    assert xp_total_for_level(0i32) == 0i64
+    assert xp_total_for_level(16i32) == 352i64
+    assert xp_total_for_level(30i32) == 1395i64
+    assert level_for_total_xp(1395i32) == 30i32
+    assert level_for_total_xp(1394i32) == 29i32
+    let prev: bool = false
+    let pq: bool = false
+    assert !eval_redstone_gate(.Pulse, false, mut prev, mut pq)
+    assert eval_redstone_gate(.Pulse, true, mut prev, mut pq)
+    assert !eval_redstone_gate(.Pulse, true, mut prev, mut pq)
+    assert !eval_redstone_gate(.Pulse, false, mut prev, mut pq)
+    assert eval_redstone_gate(.Pulse, true, mut prev, mut pq)
+    let fs: [JdtStack; 9] = [JdtStack.empty(); 9]
+    fs[0u64] = JdtStack { item_hash: 42u64, count: 1u32, meta_id: 3u32 }
+    assert filter_matches(fs, 9u8, true, true, 42u64, 3u32)
+    assert !filter_matches(fs, 9u8, true, true, 42u64, 4u32)
+    assert filter_matches(fs, 9u8, true, false, 42u64, 4u32)
+    assert !filter_matches(fs, 9u8, false, false, 42u64, 4u32)
+    assert floor_i32(-0.1f64) == -1i32
+    assert floor_i32(2.9f64) == 2i32
+}
+
+test "test_all_151_ability_recipe_pairs_exact" {
+    let cfg: JdtConfig = JdtConfig.default()
+    let bases: [str; 42] = [
+        "ferricore_sword", "ferricore_pickaxe", "ferricore_shovel", "ferricore_axe", "ferricore_hoe", "bow_ferricore",
+        "ferricore_helmet", "ferricore_chestplate", "ferricore_leggings", "ferricore_boots",
+        "blazegold_sword", "blazegold_pickaxe", "blazegold_shovel", "blazegold_axe", "blazegold_hoe", "bow_blazegold",
+        "blazegold_helmet", "blazegold_chestplate", "blazegold_leggings", "blazegold_boots",
+        "celestigem_sword", "celestigem_pickaxe", "celestigem_shovel", "celestigem_axe", "celestigem_hoe", "celestigem_paxel", "bow_celestigem",
+        "celestigem_helmet", "celestigem_chestplate", "celestigem_leggings", "celestigem_boots",
+        "eclipsealloy_sword", "eclipsealloy_pickaxe", "eclipsealloy_shovel", "eclipsealloy_axe", "eclipsealloy_hoe", "eclipsealloy_paxel", "bow_eclipsealloy",
+        "eclipsealloy_helmet", "eclipsealloy_chestplate", "eclipsealloy_leggings", "eclipsealloy_boots",
+    ]
+    let total: u32 = 0u32
+    let bi: u64 = 0u64
+    while bi < 42u64 {
+        let bh: u64 = jdt_hash(bases[bi])
+        let ab: u8 = 0u8
+        while ab < 49u8 {
+            if ab_requires_upgrade(ab) {
+                let uh: u64 = jdt_hash(ab_upgrade_path(ab))
+                if eval_ability_smithing(0u64, bh, uh, 0u64, 0u64, cfg).is_some() {
+                    total += 1u32
+                }
+            }
+            ab += 1u8
+        }
+        bi += 1u64
+    }
+    assert total == 151u32
+}
+
+test "test_simhost_goo_spread_and_time_wand_accel" {
+    let sim = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    marrow.sim_set_chunk_loaded(sim, 0i32, 0i32, 0i32, true)
+        marrow.sim_register_block_state(sim, 1u32, "minecraft:iron_block", true, 0u32, 5.0f32, [])
+    marrow.sim_register_block_state(sim, 2u32, "justdirethings:raw_ferricore_ore[facing=east]", true, 0u32, 5.0f32, [])
+    marrow.sim_register_block_state(sim, 3u32, "justdirethings:gooblock_tier4[alive=true]", true, 0u32, 2.0f32, [])
+    marrow.sim_register_block_state(sim, 4u32, "justdirethings:gooblock_tier4[alive=false]", false, 0u32, 2.0f32, [])
+    provide { marrow.SimHost(sim) } {
+        let cfg: JdtConfig = JdtConfig.default()
+        cfg.goo_can_die = false
+        let w: JdtWorld = JdtWorld.new()
+        let gp: BlockCoord = BlockCoord.new(0i32, 2i32, 64i32, 2i32)
+        let ip: BlockCoord = gp.offset(DIR_EAST)
+        marrow.WorldWrite.set_block(0i32, gp.x, gp.y, gp.z, 3u32)
+        marrow.WorldWrite.set_block(0i32, ip.x, ip.y, ip.z, 1u32)
+        w.goos.push(GooNode.new(gp, 4u8, true))
+        // Add 64x Time Wand accelerator (tier 4 reducer = 10 -> 640 ticks/tick -> finishes 2400 in 4 ticks!).
+        w.accels.push(TimeAccelNode { pos: gp, speed_exp: 6u8, ticks_left: 100u32 })
+        let t: u64 = 1u64
+        while t <= 6u64 {
+            let _ = tick_world_systems(mut w, cfg, t)
+            t += 1u64
+        }
+        assert marrow.WorldRead.get_block(0i32, ip.x, ip.y, ip.z) == 2u32
+        assert w.goos[0u64].counters[DIR_EAST.to_u64()] == -1i32
+    }
+}
+
+test "test_simhost_generator_transmitter_and_fluid_gen" {
+    let sim = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    marrow.sim_set_chunk_loaded(sim, 0i32, 0i32, 0i32, true)
+    provide { marrow.SimHost(sim) } {
+        let cfg: JdtConfig = JdtConfig.default()
+        let w: JdtWorld = JdtWorld.new()
+        let gp: BlockCoord = BlockCoord.new(0i32, 0i32, 64i32, 0i32)
+        let tp: BlockCoord = BlockCoord.new(0i32, 0i32, 65i32, 0i32)
+        let bp: BlockCoord = BlockCoord.new(0i32, 2i32, 65i32, 0i32)
+        let gen: MachineNode = MachineNode.new(gp, .GeneratorT1, DIR_NORTH, 0u64, 0u64)
+        gen.items[0u64] = JdtStack { item_hash: jdt_hash("coal_t2"), count: 1u32, meta_id: 0u32 }
+        let tx: MachineNode = MachineNode.new(tp, .EnergyTransmitter, DIR_DOWN, 0u64, 0u64)
+        let brk: MachineNode = MachineNode.new(bp, .BlockBreakerT2, DIR_NORTH, 0u64, 0u64)
+        w.machines.push(move gen)
+        w.machines.push(move tx)
+        w.machines.push(move brk)
+        // 1 tick: coal_t2 (4x) * gen_mult (4x) * 15 FE = 240 FE produced -> pushed to tx -> sent 2 blocks (2% loss) to brk!
+        let _ = tick_world_systems(mut w, cfg, 1u64)
+        assert w.machines[0u64].items[0u64].is_empty()
+        assert w.machines[0u64].burn_mult == 4i32
+        assert w.machines[2u64].energy == 235i32
+        assert w.machines[0u64].energy + w.machines[1u64].energy + w.machines[2u64].energy <= 240i32
+
+        // Fluid generator burns 1 mB refined_t2 -> 450 FE from bucket slot.
+        let fg: MachineNode = MachineNode.new(BlockCoord.new(0i32, 5i32, 64i32, 5i32), .GeneratorFluidT1, DIR_NORTH, 0u64, 0u64)
+        fg.items[0u64] = JdtStack { item_hash: jdt_hash("refined_t2_fluid_bucket"), count: 1u32, meta_id: 0u32 }
+        w.machines.push(move fg)
+        let _ = tick_one_machine(mut w, 3u64, cfg, 2u64)
+        assert w.machines[3u64].items[0u64].item_hash == full_hash("minecraft:bucket")
+        assert w.machines[3u64].fluid_mb == 999i32
+        assert w.machines[3u64].energy == 450i32
+    }
+}
+
+test "test_simhost_swapper_paradox_and_xp_conservation" {
+    let sim = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    marrow.sim_set_chunk_loaded(sim, 0i32, 0i32, 0i32, true)
+        marrow.sim_register_block_state(sim, 1u32, "minecraft:stone", true, 0u32, 1.5f32, [])
+    marrow.sim_register_block_state(sim, 2u32, "minecraft:diamond_ore", true, 0u32, 3.0f32, [])
+    marrow.sim_register_block_state(sim, 3u32, "minecraft:bedrock", true, 0u32, -1.0f32, [])
+    let _ = marrow.sim_add_player(sim, 1u32, 0i32, marrow.Vec3d { x: 0.5f64, y: 64.0f64, z: 0.5f64 })
+    provide { marrow.SimHost(sim) } {
+        let cfg: JdtConfig = JdtConfig.default()
+        let w: JdtWorld = JdtWorld.new()
+        // Swapper swaps stone <-> diamond_ore, refuses bedrock.
+        let sa: MachineNode = MachineNode.new(BlockCoord.new(0i32, 0i32, 64i32, 0i32), .BlockSwapperT1, DIR_UP, 0u64, 0u64)
+        let sb: MachineNode = MachineNode.new(BlockCoord.new(0i32, 4i32, 64i32, 0i32), .BlockSwapperT1, DIR_UP, 0u64, 0u64)
+        sa.has_link = true
+        sa.link_pos = sb.pos
+        sa.rs_mode = .Ignore
+        sa.tick_speed = 1i32
+        sb.has_link = true
+        sb.link_pos = sa.pos
+        marrow.WorldWrite.set_block(0i32, 0i32, 65i32, 0i32, 1u32)
+        marrow.WorldWrite.set_block(0i32, 4i32, 65i32, 0i32, 2u32)
+        w.machines.push(move sa)
+        w.machines.push(move sb)
+        assert tick_one_machine(mut w, 0u64, cfg, 1u64)
+        assert marrow.WorldRead.get_block(0i32, 0i32, 65i32, 0i32) == 2u32
+        assert marrow.WorldRead.get_block(0i32, 4i32, 65i32, 0i32) == 1u32
+        // Bedrock refused
+        marrow.WorldWrite.set_block(0i32, 4i32, 65i32, 0i32, 3u32)
+        assert !tick_one_machine(mut w, 0u64, cfg, 2u64)
+        assert marrow.WorldRead.get_block(0i32, 4i32, 65i32, 0i32) == 3u32
+
+        // Paradox Machine snapshots ONLY diamond_ore (ignores stone & bedrock), restores atomically.
+        let pm: MachineNode = MachineNode.new(BlockCoord.new(0i32, 0i32, 64i32, 5i32), .ParadoxMachine, DIR_UP, 0u64, 0u64)
+        pm.area = AreaData { rx: 1i32, ry: 0i32, rz: 0i32, ox: 0i32, oy: 1i32, oz: 0i32, render_area: false }
+        marrow.WorldWrite.set_block(0i32, -1i32, 65i32, 5i32, 1u32)
+        marrow.WorldWrite.set_block(0i32, 0i32, 65i32, 5i32, 2u32)
+        marrow.WorldWrite.set_block(0i32, 1i32, 65i32, 5i32, 3u32)
+        assert paradox_take_snapshot(mut pm) == 1u32
+        pm.energy = 250000i32
+        pm.fluid_kind = .Time
+        pm.fluid_mb = 50i32
+        w.machines.push(move pm)
+        marrow.WorldWrite.set_block(0i32, 0i32, 65i32, 5i32, 0u32)
+        assert paradox_restore_now(mut w, 2u64, cfg) == 1u32
+        assert marrow.WorldRead.get_block(0i32, 0i32, 65i32, 5i32) == 2u32
+        assert w.machines[2u64].energy == 0i32 && w.machines[2u64].fluid_mb == 0i32
+        // Insufficient FE refuses restore
+        marrow.WorldWrite.set_block(0i32, 0i32, 65i32, 5i32, 0u32)
+        assert paradox_restore_now(mut w, 2u64, cfg) == 0u32
+
+        // Experience Holder exact XP conservation (store all -> take 1L -> take all).
+        let _ = marrow.WorldWrite.player_add_xp(1u32, 500i32)
+        let eh: MachineNode = MachineNode.new(BlockCoord.new(0i32, 1i32, 64i32, 0i32), .ExperienceHolder, DIR_DOWN, 0u64, 0u64)
+        assert apply_xp_action(mut eh, 1u32, 2u8)
+        let (_l1, _p1, t1): (i32, f32, i32) = marrow.WorldRead.player_xp(1u32)
+        assert t1 + eh.exp == 500i32 && eh.exp == 500i32
+        assert apply_xp_action(mut eh, 1u32, 3u8)
+        let (_l2, _p2, t2): (i32, f32, i32) = marrow.WorldRead.player_xp(1u32)
+        assert t2 + eh.exp == 500i32 && t2 == 7i32
+        assert apply_xp_action(mut eh, 1u32, 5u8)
+        let (_l3, _p3, t3): (i32, f32, i32) = marrow.WorldRead.player_xp(1u32)
+        assert t3 == 500i32 && eh.exp == 0i32
+    }
+}
+
+test "test_simhost_config_and_world_save_hooks" {
+    let sim = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    marrow.sim_set_chunk_loaded(sim, 0i32, 0i32, 0i32, true)
+    provide { marrow.SimHost(sim) } {
+        reset_live_state()
+        let c: JdtConfig = JdtConfig.default()
+        c.goo_can_die = false
+        c.gen_t1_fe_per_fuel_tick = 30i32
+        c.save()
+        let c2: JdtConfig = JdtConfig.load()
+        assert !c2.goo_can_die
+        assert c2.gen_t1_fe_per_fuel_tick == 30i32
+        on_init()
+        on_world_save()
+        on_world_load()
+        on_shutdown()
+        reset_live_state()
+    }
+}

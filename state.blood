@@ -1,0 +1,1218 @@
+namespace justdirethings
+
+// Authoritative world state (`JdtWorld`), fail-closed binary save/load codec (`JDT1`),
+// and pure, conservation-verified container slot-click helpers.
+
+/// Save blob magic (`"JDT1"` little-endian).
+pub const SAVE_MAGIC: u32 = 0x3154_444Au32
+/// Save blob format version.
+pub const SAVE_VERSION: u16 = 1u16
+/// Upper bound on persisted nodes per category (fail-closed against corrupt blobs).
+pub const MAX_SAVED_NODES: u32 = 65536u32
+/// Upper bound on Paradox Machine snapshotted blocks per machine.
+pub const MAX_PARADOX_SNAPSHOT: u64 = 1331u64
+
+/// Bounded little-endian byte reader (never traps on truncated input).
+@derive(Copy)
+pub struct ByteReader {
+    /// Current read cursor.
+    pub off: u64
+    /// True once any read ran out of bounds or failed validation.
+    pub bad: bool
+}
+
+/// Creates a `ByteReader` at offset `0`.
+@budget(max_heap_allocs: 0)
+pub fn ByteReader.new() -> ByteReader {
+    ByteReader { off: 0u64, bad: false }
+}
+
+/// Reads one `u8`.
+@budget(max_heap_allocs: 0)
+pub fn ByteReader.u8(mut r: ByteReader, src: [u8]) -> u8 {
+    if r.bad || r.off + 1u64 > src.len() {
+        r.bad = true
+        return 0u8
+    }
+    let v: u8 = src[r.off]
+    r.off += 1u64
+    v
+}
+
+/// Reads one `bool` (rejects values `> 1`).
+@budget(max_heap_allocs: 0)
+pub fn ByteReader.bool(mut r: ByteReader, src: [u8]) -> bool {
+    let v: u8 = r.u8(src)
+    if v > 1u8 {
+        r.bad = true
+        return false
+    }
+    v == 1u8
+}
+
+/// Reads one little-endian `u16`.
+@budget(max_heap_allocs: 0)
+pub fn ByteReader.u16(mut r: ByteReader, src: [u8]) -> u16 {
+    if r.bad || r.off + 2u64 > src.len() {
+        r.bad = true
+        return 0u16
+    }
+    let v: u16 = src[r.off].to_u16() | (src[r.off + 1u64].to_u16() << 8u16)
+    r.off += 2u64
+    v
+}
+
+/// Reads one little-endian `u32`.
+@budget(max_heap_allocs: 0)
+pub fn ByteReader.u32(mut r: ByteReader, src: [u8]) -> u32 {
+    if r.bad || r.off + 4u64 > src.len() {
+        r.bad = true
+        return 0u32
+    }
+    let v: u32 = src[r.off].to_u32()
+        | (src[r.off + 1u64].to_u32() << 8u32)
+        | (src[r.off + 2u64].to_u32() << 16u32)
+        | (src[r.off + 3u64].to_u32() << 24u32)
+    r.off += 4u64
+    v
+}
+
+/// Reads one little-endian `i32`.
+@budget(max_heap_allocs: 0)
+pub fn ByteReader.i32(mut r: ByteReader, src: [u8]) -> i32 {
+    if r.bad || r.off + 4u64 > src.len() {
+        r.bad = true
+        return 0i32
+    }
+    let v: i32 = wire.get_i32_le(src, r.off)
+    r.off += 4u64
+    v
+}
+
+/// Reads one little-endian `u64`.
+@budget(max_heap_allocs: 0)
+pub fn ByteReader.u64(mut r: ByteReader, src: [u8]) -> u64 {
+    if r.bad || r.off + 8u64 > src.len() {
+        r.bad = true
+        return 0u64
+    }
+    let lo: u64 = r.u32(src).to_u64()
+    let hi: u64 = r.u32(src).to_u64()
+    lo | (hi << 32u64)
+}
+
+/// Reads a `BlockCoord` (16 bytes).
+@budget(max_heap_allocs: 0)
+pub fn ByteReader.coord(mut r: ByteReader, src: [u8]) -> BlockCoord {
+    let dim: i32 = r.i32(src)
+    let x: i32 = r.i32(src)
+    let y: i32 = r.i32(src)
+    let z: i32 = r.i32(src)
+    BlockCoord { dim, x, y, z }
+}
+
+/// Reads a `JdtStack` (16 bytes).
+@budget(max_heap_allocs: 0)
+pub fn ByteReader.stack(mut r: ByteReader, src: [u8]) -> JdtStack {
+    let ih: u64 = r.u64(src)
+    let cnt: u32 = r.u32(src)
+    let mid: u32 = r.u32(src)
+    if ih == 0u64 || cnt == 0u32 { return JdtStack.empty() }
+    JdtStack { item_hash: ih, count: cnt, meta_id: if mid == 0xFFFF_FFFFu32 { 0u32 } else { mid } }
+}
+
+/// Reads a `u16`-length-prefixed UTF-8 string bounded by `max_len`.
+pub fn ByteReader.str_bounded(mut r: ByteReader, src: [u8], max_len: u64) -> str {
+    let n: u64 = r.u16(src).to_u64()
+    if r.bad || n > max_len || r.off + n > src.len() {
+        r.bad = true
+        return ""
+    }
+    let sl: [u8] = src[r.off..(r.off + n)]
+    r.off += n
+    let opt: Option<str> = try { .Some(std.text.from_utf8_slice(sl)?) } catch { std.Malformed { .. } => .None }
+    match opt {
+        .Some(s) => s,
+        .None => {
+            r.bad = true
+            ""
+        },
+    }
+}
+
+/// Writes a little-endian `i32` into `b`.
+pub fn bw_i32(mut b: std.bytes.Bytes, v: i32) {
+    let tmp: [u8; 4] = [0u8; 4]
+    wire.put_i32_le(mut tmp, 0u64, v)
+    b.push_bytes(tmp)
+}
+
+/// Writes a `bool` into `b`.
+pub fn bw_bool(mut b: std.bytes.Bytes, v: bool) {
+    b.push_byte(if v { 1u8 } else { 0u8 })
+}
+
+/// Writes a `BlockCoord` into `b`.
+pub fn bw_coord(mut b: std.bytes.Bytes, c: BlockCoord) {
+    bw_i32(mut b, c.dim)
+    bw_i32(mut b, c.x)
+    bw_i32(mut b, c.y)
+    bw_i32(mut b, c.z)
+}
+
+/// Writes a `JdtStack` into `b`.
+pub fn bw_stack(mut b: std.bytes.Bytes, s: JdtStack) {
+    if s.is_empty() {
+        b.push_u64_le(0u64)
+        b.push_u32_le(0u32)
+        b.push_u32_le(0u32)
+    } else {
+        b.push_u64_le(s.item_hash)
+        b.push_u32_le(s.count)
+        b.push_u32_le(s.meta_id)
+    }
+}
+
+/// Writes a `u16`-length-prefixed UTF-8 string (clamped to `max_len` on a char boundary).
+pub fn bw_str(mut b: std.bytes.Bytes, s: str, max_len: u64) {
+    let cap: u64 = if max_len > 65535u64 { 65535u64 } else { max_len }
+    let n: u64 = if s.len() > cap { s.floor_char_boundary(cap) } else { s.len() }
+    b.push_u16_le(n.to_u16())
+    let i: u64 = 0u64
+    while i < n {
+        b.push_byte(s.byte(i))
+        i += 1u64
+    }
+}
+
+/// Area-affecting machine bounds matching upstream `AreaAffectingData`.
+@derive(Copy, Eq)
+pub struct AreaData {
+    /// Half-extent X (`0..=5`).
+    pub rx: i32
+    /// Half-extent Y (`0..=5`).
+    pub ry: i32
+    /// Half-extent Z (`0..=5`).
+    pub rz: i32
+    /// Offset X (`-5..=5`).
+    pub ox: i32
+    /// Offset Y (`-5..=5`).
+    pub oy: i32
+    /// Offset Z (`-5..=5`).
+    pub oz: i32
+    /// Whether to draw the 3D wireframe box in-world.
+    pub render_area: bool
+}
+
+/// Returns the default `AreaData` offset 1 block in `facing`.
+@budget(max_heap_allocs: 0)
+pub fn AreaData.default_for(facing: u8, radius: i32) -> AreaData {
+    let r: i32 = clamp_i32(radius, 0i32, MAX_AREA_RADIUS)
+    AreaData {
+        rx: r,
+        ry: r,
+        rz: r,
+        ox: dir_dx(facing) * (r + 1i32),
+        oy: dir_dy(facing) * (r + 1i32),
+        oz: dir_dz(facing) * (r + 1i32),
+        render_area: false,
+    }
+}
+
+/// Clamps `AreaData` into valid bounds.
+@budget(max_heap_allocs: 0)
+pub fn AreaData.clamped(a: AreaData) -> AreaData {
+    AreaData {
+        rx: clamp_i32(a.rx, 0i32, MAX_AREA_RADIUS),
+        ry: clamp_i32(a.ry, 0i32, MAX_AREA_RADIUS),
+        rz: clamp_i32(a.rz, 0i32, MAX_AREA_RADIUS),
+        ox: clamp_i32(a.ox, -MAX_AREA_OFFSET, MAX_AREA_OFFSET),
+        oy: clamp_i32(a.oy, -MAX_AREA_OFFSET, MAX_AREA_OFFSET),
+        oz: clamp_i32(a.oz, -MAX_AREA_OFFSET, MAX_AREA_OFFSET),
+        render_area: a.render_area,
+    }
+}
+
+/// Computes inclusive `(min_coord, max_coord)` of `a` centered on `origin`.
+@budget(max_heap_allocs: 0)
+pub fn AreaData.bounds(a: AreaData, origin: BlockCoord) -> (BlockCoord, BlockCoord) {
+    let cx: i32 = origin.x + a.ox
+    let cy: i32 = origin.y + a.oy
+    let cz: i32 = origin.z + a.oz
+    (
+        BlockCoord.new(origin.dim, cx - a.rx, cy - a.ry, cz - a.rz),
+        BlockCoord.new(origin.dim, cx + a.rx, cy + a.ry, cz + a.rz),
+    )
+}
+
+/// Returns total block volume of `a`.
+@budget(max_heap_allocs: 0)
+pub fn AreaData.volume(a: AreaData) -> i32 {
+    (a.rx * 2i32 + 1i32) * (a.ry * 2i32 + 1i32) * (a.rz * 2i32 + 1i32)
+}
+
+/// One placed Goo block (`gooblock_tier1..4`).
+@derive(Copy, Eq)
+pub struct GooNode {
+    /// World position.
+    pub pos: BlockCoord
+    /// Tier `1..=4`.
+    pub tier: u8
+    /// Whether the goo is currently alive (can start new spreads).
+    pub alive: bool
+    /// Remaining ticks per face (`-1` when idle).
+    pub counters: [i32; 6]
+    /// Total duration ticks per face (`-1` when idle).
+    pub durations: [i32; 6]
+}
+
+/// Creates a new `GooNode` (starts exhausted/dead matching upstream `ALIVE=false`).
+@budget(max_heap_allocs: 0)
+pub fn GooNode.new(pos: BlockCoord, tier: u8, alive: bool) -> GooNode {
+    GooNode {
+        pos,
+        tier: if tier < 1u8 { 1u8 } else if tier > 4u8 { 4u8 } else { tier },
+        alive,
+        counters: [-1i32; 6],
+        durations: [-1i32; 6],
+    }
+}
+
+/// One snapshotted block inside a `ParadoxMachine`.
+pub struct ParadoxBlockEntry {
+    /// Relative offset X from machine.
+    pub dx: i32
+    /// Relative offset Y from machine.
+    pub dy: i32
+    /// Relative offset Z from machine.
+    pub dz: i32
+    /// Canonical blockstate string (never a `BlockEntity`).
+    pub state_name: str
+}
+
+/// One placed JDT machine instance (covers all 24 `MachineKind`s).
+pub struct MachineNode {
+    /// World coordinate.
+    pub pos: BlockCoord
+    /// Machine type.
+    pub kind: MachineKind
+    /// Current 6-way blockstate facing (`0..=5`).
+    pub facing: u8
+    /// Configurable action direction (`0..=5`, for T2 breaker/placer/clicker).
+    pub direction: u8
+    /// Redstone control mode.
+    pub rs_mode: RedstoneMode
+    /// Previous tick redstone powered state (for `Pulse` rising edge).
+    pub rs_prev_powered: bool
+    /// Pending pulse trigger.
+    pub rs_pulse_queued: bool
+    /// Action interval in server ticks.
+    pub tick_speed: i32
+    /// Current tick countdown accumulator.
+    pub tick_counter: i32
+    /// Stored FE energy.
+    pub energy: i32
+    /// Stored fluid kind.
+    pub fluid_kind: FluidKind
+    /// Stored fluid amount in mB.
+    pub fluid_mb: i32
+    /// Generator remaining burn ticks.
+    pub burn_left: i32
+    /// Generator total burn ticks of current fuel.
+    pub burn_max: i32
+    /// Generator active fuel speed multiplier (`1, 2, 4, 8, 16`).
+    pub burn_mult: i32
+    /// Area settings (for area-affecting machines).
+    pub area: AreaData
+    /// Filter allowlist (`true` = allow, `false` = deny).
+    pub filter_allow: bool
+    /// Filter compare NBT / `meta_id`.
+    pub filter_nbt: bool
+    /// 9 ghost filter slots (only `0..spec.filter_slots` used).
+    pub filters: [JdtStack; 9]
+    /// Real inventory slots (`len == spec.item_slots`).
+    pub items: Vec<JdtStack>
+    /// Saved template ghost slots for `InventoryHolder` (`len == 41` or `0`).
+    pub saved_slots: Vec<JdtStack>
+    /// Owner UUID high 64 bits.
+    pub owner_hi: u64
+    /// Owner UUID low 64 bits.
+    pub owner_lo: u64
+    /// Linked partner coordinate (for `BlockSwapperT1/T2`).
+    pub has_link: bool
+    /// Linked partner `BlockCoord`.
+    pub link_pos: BlockCoord
+    /// Stored experience points (`ExperienceHolder`).
+    pub exp: i32
+    /// Target experience level (`ExperienceHolder`).
+    pub target_exp_level: i32
+    /// Whether `ExperienceHolder` collects nearby orbs.
+    pub collect_exp: bool
+    /// Whether `ExperienceHolder` is owner-only.
+    pub owner_only: bool
+    /// Whether machine shows particles/beams (`ItemCollector`, `EnergyTransmitter`, `ExperienceHolder`).
+    pub show_particles: bool
+    /// `Dropper` drop count (`1..=64`).
+    pub drop_count: i32
+    /// `Dropper` pickup delay in ticks (`0..=200`).
+    pub pickup_delay: i32
+    /// `Sensor` target mode (`0` = block, `1` = entity, `2` = air).
+    pub sense_target: u8
+    /// `Sensor` equality (`0` = `==`, `1` = `>`, `2` = `<`).
+    pub sense_eq: u8
+    /// `Sensor` threshold count (`0..=1331`).
+    pub sense_amount: i32
+    /// `Sensor` strong signal toggle.
+    pub sense_strong: bool
+    /// `Sensor` last emitted signal (`0..=15`).
+    pub last_signal: u8
+    /// `Clicker` click type (`0` = right, `1` = left, `2` = hold).
+    pub click_type: u8
+    /// `Clicker` target (`0` = block, `1` = entity, `2` = both).
+    pub click_target: u8
+    /// `Clicker` sneak toggle.
+    pub click_sneak: bool
+    /// `Clicker` show fake player toggle.
+    pub click_show_fp: bool
+    /// `BlockSwapper` swap blocks toggle.
+    pub swap_blocks: bool
+    /// `BlockSwapper` swap entities toggle.
+    pub swap_entities: bool
+    /// `PlayerAccessor` per-face slot group (`0` = main, `1` = armor, `2` = offhand, `3` = none).
+    pub pa_sides: [u8; 6]
+    /// `InventoryHolder` compare NBT / filters-only / render-items flags (`bit 0/1/2`).
+    pub ih_flags: u8
+    /// `ParadoxMachine` accumulated paradox energy (hundredths, `0..=paradox_energy_max_c`).
+    pub paradox_energy_c: i32
+    /// `ParadoxMachine` active restore progress ticks (`0` = idle, `1..=100`).
+    pub paradox_run_ticks: i32
+    /// `ParadoxMachine` render ghost preview toggle.
+    pub paradox_render: bool
+    /// `ParadoxMachine` snapshotted blocks.
+    pub paradox_snap: Vec<ParadoxBlockEntry>
+    /// Rotating cursor index for area scans (fair round-robin).
+    pub scan_cursor: u32
+    /// Whether `BlockBreakerT1` `active` blockstate is currently true.
+    pub active_state: bool
+}
+
+/// Creates a default `MachineNode` for `(pos, kind, facing, owner)`.
+pub fn MachineNode.new(pos: BlockCoord, kind: MachineKind, facing: u8, owner_hi: u64, owner_lo: u64) -> MachineNode {
+    let sp: MachineSpec = machine_spec(kind)
+    let f: u8 = if facing > 5u8 { DIR_NORTH } else { facing }
+    let items: Vec<JdtStack> = Vec.with_capacity<JdtStack>(sp.item_slots.to_u64())
+    let i: u8 = 0u8
+    while i < sp.item_slots {
+        items.push(JdtStack.empty())
+        i += 1u8
+    }
+    let saved: Vec<JdtStack> = if kind == .InventoryHolder {
+        let v: Vec<JdtStack> = Vec.with_capacity<JdtStack>(41u64)
+        let j: u64 = 0u64
+        while j < 41u64 {
+            v.push(JdtStack.empty())
+            j += 1u64
+        }
+        v
+    } else {
+        Vec.new<JdtStack>()
+    }
+    let area: AreaData = if kind == .ItemCollector || kind == .ExperienceHolder {
+        let opp: u8 = dir_opposite(f)
+        AreaData { rx: 2i32, ry: 2i32, rz: 2i32, ox: dir_dx(opp), oy: dir_dy(opp), oz: dir_dz(opp), render_area: false }
+    } else if kind == .EnergyTransmitter {
+        AreaData { rx: 4i32, ry: 4i32, rz: 4i32, ox: 0i32, oy: 0i32, oz: 0i32, render_area: false }
+    } else {
+        AreaData.default_for(f, 0i32)
+    }
+    MachineNode {
+        pos,
+        kind,
+        facing: f,
+        direction: f,
+        rs_mode: if kind == .BlockSwapperT1 || kind == .BlockSwapperT2 || kind == .ParadoxMachine { .Pulse } else { .Ignore },
+        rs_prev_powered: false,
+        rs_pulse_queued: false,
+        tick_speed: sp.default_tick_speed,
+        tick_counter: 0i32,
+        energy: 0i32,
+        fluid_kind: .None,
+        fluid_mb: 0i32,
+        burn_left: 0i32,
+        burn_max: 0i32,
+        burn_mult: 1i32,
+        area: area.clamped(),
+        filter_allow: false,
+        filter_nbt: false,
+        filters: [JdtStack.empty(); 9],
+        items: move items,
+        saved_slots: move saved,
+        owner_hi,
+        owner_lo,
+        has_link: false,
+        link_pos: BlockCoord.new(0i32, 0i32, 0i32, 0i32),
+        exp: 0i32,
+        target_exp_level: 0i32,
+        collect_exp: true,
+        owner_only: false,
+        show_particles: true,
+        drop_count: 1i32,
+        pickup_delay: 10i32,
+        sense_target: 0u8,
+        sense_eq: 1u8,
+        sense_amount: 0i32,
+        sense_strong: false,
+        last_signal: 0u8,
+        click_type: 0u8,
+        click_target: 0u8,
+        click_sneak: false,
+        click_show_fp: false,
+        swap_blocks: true,
+        swap_entities: true,
+        pa_sides: [0u8, 1u8, 0u8, 0u8, 2u8, 0u8],
+        ih_flags: 4u8,
+        paradox_energy_c: 0i32,
+        paradox_run_ticks: 0i32,
+        paradox_render: false,
+        paradox_snap: Vec.new<ParadoxBlockEntry>(),
+        scan_cursor: 0u32,
+        active_state: false,
+    }
+}
+
+/// Evaluates a machine's ghost filter against `(item_hash, meta_id)`.
+@budget(max_heap_allocs: 0)
+pub fn filter_matches(filters: [JdtStack; 9], slot_count: u8, allow: bool, cmp_nbt: bool, item_hash: u64, meta_id: u32) -> bool {
+    if slot_count == 0u8 { return true }
+    let n: u64 = if slot_count > 9u8 { 9u64 } else { slot_count.to_u64() }
+    let matched: bool = false
+    let i: u64 = 0u64
+    while i < n {
+        let fs: JdtStack = filters[i]
+        if !fs.is_empty() && fs.item_hash == item_hash {
+            if !cmp_nbt || fs.meta_id == meta_id {
+                matched = true
+                break
+            }
+        }
+        i += 1u64
+    }
+    if allow { matched } else { !matched }
+}
+
+/// Evaluates redstone gate and updates `rs_prev_powered` / `rs_pulse_queued`.
+@budget(max_heap_allocs: 0)
+pub fn eval_redstone_gate(mode: RedstoneMode, powered: bool, mut prev: bool, mut pulse_queued: bool) -> bool {
+    if powered && !prev {
+        pulse_queued = true
+    }
+    prev = powered
+    match mode {
+        .Ignore => true,
+        .Low => !powered,
+        .High => powered,
+        .Pulse => {
+            if pulse_queued {
+                pulse_queued = false
+                true
+            } else {
+                false
+            }
+        },
+    }
+}
+
+/// Bound-inventory entry for `goosoil_tier3` and `goosoil_tier4`.
+@derive(Copy, Eq)
+pub struct GooSoilBinding {
+    /// Soil coordinate.
+    pub pos: BlockCoord
+    /// Target container coordinate.
+    pub target: BlockCoord
+    /// Target face (`0..=5`).
+    pub face: u8
+}
+
+/// Temporary `eclipsegateblock` entry restoring `source_state` after `100` ticks.
+pub struct EclipseGateNode {
+    /// World coordinate.
+    pub pos: BlockCoord
+    /// Elapsed ticks.
+    pub life: u16
+    /// Original canonical blockstate string.
+    pub source_state: str
+}
+
+/// One active linked portal created by `portalgun` or `portalgun_v2`.
+@derive(Copy, Eq)
+pub struct PortalNode {
+    /// Unique portal gun ID.
+    pub gun_id: u64
+    /// `true` = primary (blue/green), `false` = secondary (orange/green).
+    pub is_primary: bool
+    /// `true` = Portal Gun V2 (cross-dimension allowed).
+    pub is_advanced: bool
+    /// Lower block position of the 2-tall portal (or floor/ceiling anchor).
+    pub pos: BlockCoord
+    /// Outward normal face (`0..=5`).
+    pub facing: u8
+}
+
+/// Per-entity portal teleport cooldown (prevents ping-pong loops).
+@derive(Copy, Eq)
+pub struct PortalCooldown {
+    /// Player ID.
+    pub player_id: u32
+    /// Server tick when cooldown expires.
+    pub until_tick: u64
+}
+
+/// Active `TimeWand` block accelerator (30 seconds, `2^speed_exp` multiplier).
+@derive(Copy, Eq)
+pub struct TimeAccelNode {
+    /// Target block coordinate.
+    pub pos: BlockCoord
+    /// Exponent `1..=8` (`2x..=256x`).
+    pub speed_exp: u8
+    /// Remaining lifetime in ticks.
+    pub ticks_left: u32
+}
+
+/// Active Paradox anomaly sphere spawned when `ParadoxMachine` reaches max paradox energy.
+@derive(Copy, Eq)
+pub struct ParadoxAnomaly {
+    /// Center coordinate.
+    pub pos: BlockCoord
+    /// Current radius (`1..=12`).
+    pub radius: i32
+    /// Elapsed ticks.
+    pub age: u32
+    /// True once shrinking out.
+    pub shrinking: bool
+}
+
+/// Pending `TotemOfDeathRecall` death coordinate waiting for `on_player_respawn`.
+@derive(Copy, Eq)
+pub struct PendingDeathRecall {
+    /// Player UUID high.
+    pub uuid_hi: u64
+    /// Player UUID low.
+    pub uuid_lo: u64
+    /// Death dimension.
+    pub dim: i32
+    /// Death X.
+    pub x: i32
+    /// Death Y.
+    pub y: i32
+    /// Death Z.
+    pub z: i32
+}
+
+/// Transient wireless energy beam rendered by `EnergyTransmitter`.
+@derive(Copy, Eq)
+pub struct EnergyBeamFx {
+    /// Source transmitter.
+    pub from: BlockCoord
+    /// Target receiver.
+    pub to: BlockCoord
+    /// Expiry tick.
+    pub until_tick: u64
+}
+
+/// Transient scanner highlight box (`ORESCANNER`, `OREXRAY`, `MOBSCANNER`).
+@derive(Copy, Eq)
+pub struct ScanHighlight {
+    /// Highlighted block position.
+    pub pos: BlockCoord
+    /// Packed `0xRRGGBBAA` color.
+    pub rgba: u32
+    /// Expiry tick.
+    pub until_tick: u64
+}
+
+/// Complete authoritative JDT world state.
+pub struct JdtWorld {
+    /// Placed goo blocks.
+    pub goos: Vec<GooNode>
+    /// Placed machines (all 24 kinds).
+    pub machines: Vec<MachineNode>
+    /// Bound inventories for T3/T4 goo soil.
+    pub soil_binds: Vec<GooSoilBinding>
+    /// Active Eclipse Gate temporary blocks.
+    pub gates: Vec<EclipseGateNode>
+    /// Active linked portals.
+    pub portals: Vec<PortalNode>
+    /// Active Time Wand accelerators.
+    pub accels: Vec<TimeAccelNode>
+    /// Active Paradox anomalies.
+    pub anomalies: Vec<ParadoxAnomaly>
+    /// Pending Totem of Death Recall grants.
+    pub pending_recalls: Vec<PendingDeathRecall>
+    /// Transient portal cooldowns (not persisted).
+    pub portal_cds: Vec<PortalCooldown>
+    /// Transient energy transmitter beams (not persisted).
+    pub beams: Vec<EnergyBeamFx>
+    /// Transient scanner highlights (not persisted).
+    pub highlights: Vec<ScanHighlight>
+    /// Monotonic counter for assigning unique Portal Gun IDs.
+    pub next_gun_id: u64
+    /// PRNG state.
+    pub rng: u64
+}
+
+/// Creates an empty `JdtWorld`.
+pub fn JdtWorld.new() -> JdtWorld {
+    JdtWorld {
+        goos: Vec.new<GooNode>(),
+        machines: Vec.new<MachineNode>(),
+        soil_binds: Vec.new<GooSoilBinding>(),
+        gates: Vec.new<EclipseGateNode>(),
+        portals: Vec.new<PortalNode>(),
+        accels: Vec.new<TimeAccelNode>(),
+        anomalies: Vec.new<ParadoxAnomaly>(),
+        pending_recalls: Vec.new<PendingDeathRecall>(),
+        portal_cds: Vec.new<PortalCooldown>(),
+        beams: Vec.new<EnergyBeamFx>(),
+        highlights: Vec.new<ScanHighlight>(),
+        next_gun_id: 1u64,
+        rng: 0x4A44_5431_2026_1225u64,
+    }
+}
+
+/// Finds a `GooNode` index at `pos`.
+@budget(max_heap_allocs: 0)
+pub fn JdtWorld.find_goo(w: JdtWorld, pos: BlockCoord) -> Option<u64> {
+    let i: u64 = 0u64
+    while i < w.goos.len() {
+        if w.goos[i].pos == pos { return .Some(i) }
+        i += 1u64
+    }
+    .None
+}
+
+/// Finds a `MachineNode` index at `pos`.
+@budget(max_heap_allocs: 0)
+pub fn JdtWorld.find_machine(w: JdtWorld, pos: BlockCoord) -> Option<u64> {
+    let i: u64 = 0u64
+    while i < w.machines.len() {
+        if w.machines[i].pos == pos { return .Some(i) }
+        i += 1u64
+    }
+    .None
+}
+
+/// Finds a `GooSoilBinding` index at `pos`.
+@budget(max_heap_allocs: 0)
+pub fn JdtWorld.find_soil_bind(w: JdtWorld, pos: BlockCoord) -> Option<u64> {
+    let i: u64 = 0u64
+    while i < w.soil_binds.len() {
+        if w.soil_binds[i].pos == pos { return .Some(i) }
+        i += 1u64
+    }
+    .None
+}
+
+/// Finds a `TimeAccelNode` index at `pos`.
+@budget(max_heap_allocs: 0)
+pub fn JdtWorld.find_accel(w: JdtWorld, pos: BlockCoord) -> Option<u64> {
+    let i: u64 = 0u64
+    while i < w.accels.len() {
+        if w.accels[i].pos == pos { return .Some(i) }
+        i += 1u64
+    }
+    .None
+}
+
+/// Removes a `GooNode` at `pos` if present.
+pub fn JdtWorld.remove_goo(mut w: JdtWorld, pos: BlockCoord) -> bool {
+    let .Some(i) = w.find_goo(pos) else { return false }
+    let last: u64 = w.goos.len() - 1u64
+    if i != last { w.goos[i] = w.goos[last] }
+    let _ = try { w.goos.pop()? } catch { NotFound { .. } => GooNode.new(pos, 1u8, false) }
+    true
+}
+
+/// Removes and returns a `MachineNode` at `pos` if present.
+pub fn JdtWorld.remove_machine(mut w: JdtWorld, pos: BlockCoord) -> Option<MachineNode> {
+    let .Some(i) = w.find_machine(pos) else { return .None }
+    let last: u64 = w.machines.len() - 1u64
+    if i == last {
+        return try { .Some(w.machines.pop()?) } catch { NotFound { .. } => .None }
+    }
+    let tail_opt: Option<MachineNode> = try { .Some(w.machines.pop()?) } catch { NotFound { .. } => .None }
+    let .Some(tail) = tail_opt else { return .None }
+    let removed: MachineNode = std.mem.replace<MachineNode>(mut w.machines[i], move tail)
+    .Some(move removed)
+}
+
+/// Removes a `GooSoilBinding` at `pos` if present.
+pub fn JdtWorld.remove_soil_bind(mut w: JdtWorld, pos: BlockCoord) {
+    let .Some(i) = w.find_soil_bind(pos) else { return }
+    let last: u64 = w.soil_binds.len() - 1u64
+    if i != last { w.soil_binds[i] = w.soil_binds[last] }
+    let _ = try { w.soil_binds.pop()? } catch { NotFound { .. } => GooSoilBinding { pos, target: pos, face: 0u8 } }
+}
+
+/// Pure, conservation-verified container slot click (`button`: `0` = LMB, `1` = RMB).
+/// Returns `(new_slot, new_carried)`. Guarantees total count per `(item_hash, meta_id)` is invariant.
+@budget(max_heap_allocs: 0)
+pub fn apply_slot_click(slot: JdtStack, carried: JdtStack, button: u8, max_stack: u32, allow_insert: bool) -> (JdtStack, JdtStack) {
+    let ms: u32 = if max_stack == 0u32 { 64u32 } else { max_stack }
+    if carried.is_empty() {
+        if slot.is_empty() { return (JdtStack.empty(), JdtStack.empty()) }
+        if button == 1u8 {
+            // Take upper half.
+            let take: u32 = (slot.count + 1u32) / 2u32
+            let rem: u32 = slot.count - take
+            let ns: JdtStack = if rem == 0u32 { JdtStack.empty() } else { JdtStack { item_hash: slot.item_hash, count: rem, meta_id: slot.meta_id } }
+            let nc: JdtStack = JdtStack { item_hash: slot.item_hash, count: take, meta_id: slot.meta_id }
+            return (ns, nc)
+        }
+        return (JdtStack.empty(), slot)
+    }
+    if !allow_insert {
+        return (slot, carried)
+    }
+    if slot.is_empty() {
+        let put: u32 = if button == 1u8 { 1u32 } else if carried.count > ms { ms } else { carried.count }
+        let rem: u32 = carried.count - put
+        let ns: JdtStack = JdtStack { item_hash: carried.item_hash, count: put, meta_id: carried.meta_id }
+        let nc: JdtStack = if rem == 0u32 { JdtStack.empty() } else { JdtStack { item_hash: carried.item_hash, count: rem, meta_id: carried.meta_id } }
+        return (ns, nc)
+    }
+    if slot.same_kind(carried) {
+        if slot.count >= ms { return (slot, carried) }
+        let space: u32 = ms - slot.count
+        let want: u32 = if button == 1u8 { 1u32 } else { carried.count }
+        let put: u32 = if want > space { space } else { want }
+        let rem: u32 = carried.count - put
+        let ns: JdtStack = JdtStack { item_hash: slot.item_hash, count: slot.count + put, meta_id: slot.meta_id }
+        let nc: JdtStack = if rem == 0u32 { JdtStack.empty() } else { JdtStack { item_hash: carried.item_hash, count: rem, meta_id: carried.meta_id } }
+        return (ns, nc)
+    }
+    // Swap only when carried fits in max_stack.
+    if carried.count <= ms {
+        return (carried, slot)
+    }
+    (slot, carried)
+}
+
+/// Inserts up to `amount` of `(item_hash, meta_id)` into `slots`, returning moved count.
+pub fn slots_insert(mut slots: Vec<JdtStack>, item_hash: u64, meta_id: u32, amount: i64, max_stack: u32, simulate: bool) -> i64 {
+    if item_hash == 0u64 || amount <= 0i64 || max_stack == 0u32 { return 0i64 }
+    let left: i64 = amount
+    let ms: i64 = max_stack.to_i64()
+    // Pass 1: merge into matching stacks.
+    let i: u64 = 0u64
+    while i < slots.len() && left > 0i64 {
+        let s: JdtStack = slots[i]
+        if !s.is_empty() && s.item_hash == item_hash && s.meta_id == meta_id && s.count.to_i64() < ms {
+            let space: i64 = ms - s.count.to_i64()
+            let put: i64 = if left < space { left } else { space }
+            if !simulate {
+                slots[i] = JdtStack { item_hash, count: (s.count.to_i64() + put).to_u32(), meta_id }
+            }
+            left -= put
+        }
+        i += 1u64
+    }
+    // Pass 2: fill empty slots.
+    let j: u64 = 0u64
+    while j < slots.len() && left > 0i64 {
+        if slots[j].is_empty() {
+            let put: i64 = if left < ms { left } else { ms }
+            if !simulate {
+                slots[j] = JdtStack { item_hash, count: put.to_u32(), meta_id }
+            }
+            left -= put
+        }
+        j += 1u64
+    }
+    amount - left
+}
+
+/// Encodes `JdtWorld` into a versioned `JDT1` binary blob (never stores UI state).
+pub fn encode_world(w: JdtWorld) -> Vec<u8> {
+    let b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(1024u64)
+    b.push_u32_le(SAVE_MAGIC)
+    b.push_u16_le(SAVE_VERSION)
+    b.push_u64_le(w.next_gun_id)
+    // 1. Goos
+    b.push_u32_le(w.goos.len().to_u32())
+    let gi: u64 = 0u64
+    while gi < w.goos.len() {
+        let g: GooNode = w.goos[gi]
+        bw_coord(mut b, g.pos)
+        b.push_byte(g.tier)
+        bw_bool(mut b, g.alive)
+        let f: u64 = 0u64
+        while f < 6u64 {
+            bw_i32(mut b, g.counters[f])
+            bw_i32(mut b, g.durations[f])
+            f += 1u64
+        }
+        gi += 1u64
+    }
+    // 2. Machines
+    b.push_u32_le(w.machines.len().to_u32())
+    let mi: u64 = 0u64
+    while mi < w.machines.len() {
+        encode_machine(mut b, w.machines[mi])
+        mi += 1u64
+    }
+    // 3. Soil binds
+    b.push_u32_le(w.soil_binds.len().to_u32())
+    let si: u64 = 0u64
+    while si < w.soil_binds.len() {
+        bw_coord(mut b, w.soil_binds[si].pos)
+        bw_coord(mut b, w.soil_binds[si].target)
+        b.push_byte(w.soil_binds[si].face)
+        si += 1u64
+    }
+    // 4. Eclipse gates
+    b.push_u32_le(w.gates.len().to_u32())
+    let ei: u64 = 0u64
+    while ei < w.gates.len() {
+        bw_coord(mut b, w.gates[ei].pos)
+        b.push_u16_le(w.gates[ei].life)
+        bw_str(mut b, w.gates[ei].source_state, 256u64)
+        ei += 1u64
+    }
+    // 5. Portals
+    b.push_u32_le(w.portals.len().to_u32())
+    let pi: u64 = 0u64
+    while pi < w.portals.len() {
+        let p: PortalNode = w.portals[pi]
+        b.push_u64_le(p.gun_id)
+        bw_bool(mut b, p.is_primary)
+        bw_bool(mut b, p.is_advanced)
+        bw_coord(mut b, p.pos)
+        b.push_byte(p.facing)
+        pi += 1u64
+    }
+    // 6. Time accelerators
+    b.push_u32_le(w.accels.len().to_u32())
+    let ai_i: u64 = 0u64
+    while ai_i < w.accels.len() {
+        bw_coord(mut b, w.accels[ai_i].pos)
+        b.push_byte(w.accels[ai_i].speed_exp)
+        b.push_u32_le(w.accels[ai_i].ticks_left)
+        ai_i += 1u64
+    }
+    // 7. Pending death recalls
+    b.push_u32_le(w.pending_recalls.len().to_u32())
+    let ri: u64 = 0u64
+    while ri < w.pending_recalls.len() {
+        let pr: PendingDeathRecall = w.pending_recalls[ri]
+        b.push_u64_le(pr.uuid_hi)
+        b.push_u64_le(pr.uuid_lo)
+        bw_i32(mut b, pr.dim)
+        bw_i32(mut b, pr.x)
+        bw_i32(mut b, pr.y)
+        bw_i32(mut b, pr.z)
+        ri += 1u64
+    }
+    std.bytes.Bytes.into_vec(move b)
+}
+
+/// Encodes one `MachineNode` into `b`.
+pub fn encode_machine(mut b: std.bytes.Bytes, m: MachineNode) {
+    bw_coord(mut b, m.pos)
+    b.push_byte(machine_to_u8(m.kind))
+    b.push_byte(m.facing)
+    b.push_byte(m.direction)
+    b.push_byte(rs_mode_to_u8(m.rs_mode))
+    bw_i32(mut b, m.tick_speed)
+    bw_i32(mut b, m.energy)
+    b.push_byte(fluid_to_u8(m.fluid_kind))
+    bw_i32(mut b, m.fluid_mb)
+    bw_i32(mut b, m.burn_left)
+    bw_i32(mut b, m.burn_max)
+    bw_i32(mut b, m.burn_mult)
+    bw_i32(mut b, m.area.rx)
+    bw_i32(mut b, m.area.ry)
+    bw_i32(mut b, m.area.rz)
+    bw_i32(mut b, m.area.ox)
+    bw_i32(mut b, m.area.oy)
+    bw_i32(mut b, m.area.oz)
+    bw_bool(mut b, m.area.render_area)
+    bw_bool(mut b, m.filter_allow)
+    bw_bool(mut b, m.filter_nbt)
+    let fi: u64 = 0u64
+    while fi < 9u64 {
+        bw_stack(mut b, m.filters[fi])
+        fi += 1u64
+    }
+    b.push_byte(m.items.len().to_u8())
+    let ii: u64 = 0u64
+    while ii < m.items.len() {
+        bw_stack(mut b, m.items[ii])
+        ii += 1u64
+    }
+    b.push_byte(m.saved_slots.len().to_u8())
+    let si: u64 = 0u64
+    while si < m.saved_slots.len() {
+        bw_stack(mut b, m.saved_slots[si])
+        si += 1u64
+    }
+    b.push_u64_le(m.owner_hi)
+    b.push_u64_le(m.owner_lo)
+    bw_bool(mut b, m.has_link)
+    bw_coord(mut b, m.link_pos)
+    bw_i32(mut b, m.exp)
+    bw_i32(mut b, m.target_exp_level)
+    bw_bool(mut b, m.collect_exp)
+    bw_bool(mut b, m.owner_only)
+    bw_bool(mut b, m.show_particles)
+    bw_i32(mut b, m.drop_count)
+    bw_i32(mut b, m.pickup_delay)
+    b.push_byte(m.sense_target)
+    b.push_byte(m.sense_eq)
+    bw_i32(mut b, m.sense_amount)
+    bw_bool(mut b, m.sense_strong)
+    b.push_byte(m.click_type)
+    b.push_byte(m.click_target)
+    bw_bool(mut b, m.click_sneak)
+    bw_bool(mut b, m.click_show_fp)
+    bw_bool(mut b, m.swap_blocks)
+    bw_bool(mut b, m.swap_entities)
+    let pi: u64 = 0u64
+    while pi < 6u64 {
+        b.push_byte(m.pa_sides[pi])
+        pi += 1u64
+    }
+    b.push_byte(m.ih_flags)
+    bw_i32(mut b, m.paradox_energy_c)
+    bw_bool(mut b, m.paradox_render)
+    let sn: u64 = if m.paradox_snap.len() > MAX_PARADOX_SNAPSHOT { MAX_PARADOX_SNAPSHOT } else { m.paradox_snap.len() }
+    b.push_u16_le(sn.to_u16())
+    let ki: u64 = 0u64
+    while ki < sn {
+        bw_i32(mut b, m.paradox_snap[ki].dx)
+        bw_i32(mut b, m.paradox_snap[ki].dy)
+        bw_i32(mut b, m.paradox_snap[ki].dz)
+        bw_str(mut b, m.paradox_snap[ki].state_name, 192u64)
+        ki += 1u64
+    }
+}
+
+/// Decodes one `MachineNode` from `r`, returning `.None` on any invalid or truncated field.
+pub fn decode_machine(mut r: ByteReader, src: [u8]) -> Option<MachineNode> {
+    let pos: BlockCoord = r.coord(src)
+    let .Some(kind) = machine_from_u8(r.u8(src)) else {
+        r.bad = true
+        return .None
+    }
+    let facing: u8 = r.u8(src)
+    let direction: u8 = r.u8(src)
+    let rs_raw: u8 = r.u8(src)
+    if facing > 5u8 || direction > 5u8 || rs_raw > 3u8 {
+        r.bad = true
+        return .None
+    }
+    let m: MachineNode = MachineNode.new(pos, kind, facing, 0u64, 0u64)
+    m.direction = direction
+    m.rs_mode = rs_mode_from_u8(rs_raw)
+    m.tick_speed = clamp_i32(r.i32(src), 1i32, 1200i32)
+    m.energy = clamp_i32(r.i32(src), 0i32, 0x7FFF_FFFFi32)
+    let fk_raw: u8 = r.u8(src)
+    if fk_raw > 13u8 {
+        r.bad = true
+        return .None
+    }
+    m.fluid_kind = fluid_from_u8(fk_raw)
+    m.fluid_mb = clamp_i32(r.i32(src), 0i32, 0x7FFF_FFFFi32)
+    if m.fluid_mb == 0i32 { m.fluid_kind = .None }
+    m.burn_left = clamp_i32(r.i32(src), 0i32, 0x7FFF_FFFFi32)
+    m.burn_max = clamp_i32(r.i32(src), 0i32, 0x7FFF_FFFFi32)
+    m.burn_mult = clamp_i32(r.i32(src), 1i32, 64i32)
+    let area: AreaData = AreaData {
+        rx: r.i32(src), ry: r.i32(src), rz: r.i32(src),
+        ox: r.i32(src), oy: r.i32(src), oz: r.i32(src),
+        render_area: r.bool(src),
+    }
+    m.area = area.clamped()
+    m.filter_allow = r.bool(src)
+    m.filter_nbt = r.bool(src)
+    let fi: u64 = 0u64
+    while fi < 9u64 {
+        m.filters[fi] = r.stack(src)
+        fi += 1u64
+    }
+    let icnt: u8 = r.u8(src)
+    if icnt > 41u8 {
+        r.bad = true
+        return .None
+    }
+    let ii: u64 = 0u64
+    while ii < icnt.to_u64() {
+        let st: JdtStack = r.stack(src)
+        if ii < m.items.len() { m.items[ii] = st }
+        ii += 1u64
+    }
+    let scnt: u8 = r.u8(src)
+    if scnt > 41u8 {
+        r.bad = true
+        return .None
+    }
+    let si: u64 = 0u64
+    while si < scnt.to_u64() {
+        let st: JdtStack = r.stack(src)
+        if si < m.saved_slots.len() { m.saved_slots[si] = st }
+        si += 1u64
+    }
+    m.owner_hi = r.u64(src)
+    m.owner_lo = r.u64(src)
+    m.has_link = r.bool(src)
+    m.link_pos = r.coord(src)
+    m.exp = clamp_i32(r.i32(src), 0i32, 0x7FFF_FFFFi32)
+    m.target_exp_level = clamp_i32(r.i32(src), 0i32, 21863i32)
+    m.collect_exp = r.bool(src)
+    m.owner_only = r.bool(src)
+    m.show_particles = r.bool(src)
+    m.drop_count = clamp_i32(r.i32(src), 1i32, 64i32)
+    m.pickup_delay = clamp_i32(r.i32(src), 0i32, 200i32)
+    m.sense_target = r.u8(src) % 3u8
+    m.sense_eq = r.u8(src) % 3u8
+    m.sense_amount = clamp_i32(r.i32(src), 0i32, 1331i32)
+    m.sense_strong = r.bool(src)
+    m.click_type = r.u8(src) % 3u8
+    m.click_target = r.u8(src) % 3u8
+    m.click_sneak = r.bool(src)
+    m.click_show_fp = r.bool(src)
+    m.swap_blocks = r.bool(src)
+    m.swap_entities = r.bool(src)
+    let pi: u64 = 0u64
+    while pi < 6u64 {
+        m.pa_sides[pi] = r.u8(src) % 4u8
+        pi += 1u64
+    }
+    m.ih_flags = r.u8(src) & 7u8
+    m.paradox_energy_c = clamp_i32(r.i32(src), 0i32, 1000000i32)
+    m.paradox_render = r.bool(src)
+    let sn: u64 = r.u16(src).to_u64()
+    if sn > MAX_PARADOX_SNAPSHOT {
+        r.bad = true
+        return .None
+    }
+    let ki: u64 = 0u64
+    while ki < sn {
+        let dx: i32 = r.i32(src)
+        let dy: i32 = r.i32(src)
+        let dz: i32 = r.i32(src)
+        let nm: str = r.str_bounded(src, 192u64)
+        if r.bad { return .None }
+        if !nm.is_empty() {
+            m.paradox_snap.push(ParadoxBlockEntry { dx, dy, dz, state_name: move nm })
+        }
+        ki += 1u64
+    }
+    if r.bad { return .None }
+    .Some(move m)
+}
+
+/// Decodes a `JDT1` binary blob, failing closed (`.None`) on any corruption or truncation.
+pub fn decode_world(src: [u8]) -> Option<JdtWorld> {
+    let r: ByteReader = ByteReader.new()
+    if r.u32(src) != SAVE_MAGIC { return .None }
+    if r.u16(src) != SAVE_VERSION { return .None }
+    let w: JdtWorld = JdtWorld.new()
+    let ng: u64 = r.u64(src)
+    w.next_gun_id = if ng == 0u64 { 1u64 } else { ng }
+    // 1. Goos
+    let gc: u32 = r.u32(src)
+    if r.bad || gc > MAX_SAVED_NODES { return .None }
+    let gi: u32 = 0u32
+    while gi < gc {
+        let pos: BlockCoord = r.coord(src)
+        let tier: u8 = r.u8(src)
+        let alive: bool = r.bool(src)
+        if tier < 1u8 || tier > 4u8 { return .None }
+        let g: GooNode = GooNode.new(pos, tier, alive)
+        let f: u64 = 0u64
+        while f < 6u64 {
+            g.counters[f] = clamp_i32(r.i32(src), -1i32, 100000i32)
+            g.durations[f] = clamp_i32(r.i32(src), -1i32, 100000i32)
+            f += 1u64
+        }
+        if r.bad { return .None }
+        w.goos.push(g)
+        gi += 1u32
+    }
+    // 2. Machines
+    let mc: u32 = r.u32(src)
+    if r.bad || mc > MAX_SAVED_NODES { return .None }
+    let mi: u32 = 0u32
+    while mi < mc {
+        let .Some(m) = decode_machine(mut r, src) else { return .None }
+        w.machines.push(move m)
+        mi += 1u32
+    }
+    // 3. Soil binds
+    let sc: u32 = r.u32(src)
+    if r.bad || sc > MAX_SAVED_NODES { return .None }
+    let si: u32 = 0u32
+    while si < sc {
+        let pos: BlockCoord = r.coord(src)
+        let target: BlockCoord = r.coord(src)
+        let face: u8 = r.u8(src)
+        if r.bad || face > 5u8 { return .None }
+        w.soil_binds.push(GooSoilBinding { pos, target, face })
+        si += 1u32
+    }
+    // 4. Eclipse gates
+    let ec: u32 = r.u32(src)
+    if r.bad || ec > MAX_SAVED_NODES { return .None }
+    let ei: u32 = 0u32
+    while ei < ec {
+        let pos: BlockCoord = r.coord(src)
+        let life: u16 = r.u16(src)
+        let st: str = r.str_bounded(src, 256u64)
+        if r.bad { return .None }
+        w.gates.push(EclipseGateNode { pos, life, source_state: move st })
+        ei += 1u32
+    }
+    // 5. Portals
+    let pc: u32 = r.u32(src)
+    if r.bad || pc > MAX_SAVED_NODES { return .None }
+    let pi: u32 = 0u32
+    while pi < pc {
+        let gun_id: u64 = r.u64(src)
+        let is_primary: bool = r.bool(src)
+        let is_advanced: bool = r.bool(src)
+        let pos: BlockCoord = r.coord(src)
+        let facing: u8 = r.u8(src)
+        if r.bad || facing > 5u8 { return .None }
+        w.portals.push(PortalNode { gun_id, is_primary, is_advanced, pos, facing })
+        pi += 1u32
+    }
+    // 6. Time accelerators
+    let ac: u32 = r.u32(src)
+    if r.bad || ac > MAX_SAVED_NODES { return .None }
+    let ai_i: u32 = 0u32
+    while ai_i < ac {
+        let pos: BlockCoord = r.coord(src)
+        let exp: u8 = r.u8(src)
+        let tl: u32 = r.u32(src)
+        if r.bad || exp < 1u8 || exp > 8u8 { return .None }
+        w.accels.push(TimeAccelNode { pos, speed_exp: exp, ticks_left: tl })
+        ai_i += 1u32
+    }
+    // 7. Pending death recalls
+    let rc: u32 = r.u32(src)
+    if r.bad || rc > MAX_SAVED_NODES { return .None }
+    let ri: u32 = 0u32
+    while ri < rc {
+        let uuid_hi: u64 = r.u64(src)
+        let uuid_lo: u64 = r.u64(src)
+        let dim: i32 = r.i32(src)
+        let x: i32 = r.i32(src)
+        let y: i32 = r.i32(src)
+        let z: i32 = r.i32(src)
+        if r.bad { return .None }
+        w.pending_recalls.push(PendingDeathRecall { uuid_hi, uuid_lo, dim, x, y, z })
+        ri += 1u32
+    }
+    if r.bad || r.off != src.len() { return .None }
+    .Some(move w)
+}

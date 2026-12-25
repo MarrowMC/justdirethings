@@ -1,0 +1,31 @@
+{
+  "variants": {
+    "facing=down": {
+      "model": "justdirethings:block/itemcollector"
+    },
+    "facing=east": {
+      "model": "justdirethings:block/itemcollector",
+      "x": 270,
+      "y": 90
+    },
+    "facing=north": {
+      "model": "justdirethings:block/itemcollector",
+      "x": 270,
+      "y": 0
+    },
+    "facing=south": {
+      "model": "justdirethings:block/itemcollector",
+      "x": 270,
+      "y": 180
+    },
+    "facing=west": {
+      "model": "justdirethings:block/itemcollector",
+      "x": 270,
+      "y": 270
+    },
+    "facing=up": {
+      "model": "justdirethings:block/itemcollector",
+      "x": 180
+    }
+  }
+}
