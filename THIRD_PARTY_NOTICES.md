@@ -36,7 +36,7 @@ Things contributors.
 - `textures/item/bucket_fluid_mask.png` and `bucket_fluid_polymorphic.png` (clean-room MIT 16x16 fluid-fill overlay masks created for this port).
 - Sounds (`sounds.json`, `sounds/beep.ogg`, `sounds/paradox_running.ogg`) and `particles/glitter.json`.
 - Localizations (`en_us.json`, `ja_jp.json`, `pt_br.json`, `ru_ru.json`, `uk_ua.json`, `zh_cn.json`).
-- Data files: 218 vanilla-serializer recipes (142 shaped, 39 shapeless, 31 smithing transform, 3 smelting, 3 blasting) and their matching recipe advancements, 57 block loot tables, all `justdirethings`, `c`, and `minecraft` tags (plus `26.4.1` `supports_*` soil tags for `goosoil_tier1..4` and `justdirethings:mineable/paxel`), and 174 custom-serializer recipe definitions stored under `data/justdirethings/jdt_recipes/{goospread,fluiddrop,ability,paxel}/`.
+- Data files: 218 vanilla-serializer recipes (142 shaped, 39 shapeless, 31 smithing transform, 3 smelting, 3 blasting) and their matching recipe advancements, 57 block loot tables, all `justdirethings`, `c`, and `minecraft` tags (plus `26.4.1` `supports_*` soil tags for `goosoil_tier1..4` and `justdirethings:mineable/paxel`), plus `data/marrow/tags/block/phase_deny.json`, 153 `marrow:custom_smithing` recipes in `data/justdirethings/recipe/` (151 `ability` + 2 `paxel`, migrated from upstream custom serializers), and 21 custom-serializer recipe definitions stored under `data/justdirethings/jdt_recipes/{goospread,fluiddrop}/`.
 
 ## Excluded Upstream Files
 

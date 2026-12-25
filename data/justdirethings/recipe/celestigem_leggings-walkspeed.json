@@ -1,0 +1,9 @@
+{
+  "type": "marrow:custom_smithing",
+  "id": "justdirethings:ability",
+  "base": "justdirethings:celestigem_leggings",
+  "addition": "justdirethings:upgrade_walkspeed",
+  "result": {
+    "id": "justdirethings:celestigem_leggings"
+  }
+}

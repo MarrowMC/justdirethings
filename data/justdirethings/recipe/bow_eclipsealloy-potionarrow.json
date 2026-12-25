@@ -1,0 +1,9 @@
+{
+  "type": "marrow:custom_smithing",
+  "id": "justdirethings:ability",
+  "base": "justdirethings:bow_eclipsealloy",
+  "addition": "justdirethings:upgrade_potionarrow",
+  "result": {
+    "id": "justdirethings:bow_eclipsealloy"
+  }
+}

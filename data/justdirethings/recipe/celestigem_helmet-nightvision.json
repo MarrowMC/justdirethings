@@ -1,0 +1,9 @@
+{
+  "type": "marrow:custom_smithing",
+  "id": "justdirethings:ability",
+  "base": "justdirethings:celestigem_helmet",
+  "addition": "justdirethings:upgrade_nightvision",
+  "result": {
+    "id": "justdirethings:celestigem_helmet"
+  }
+}

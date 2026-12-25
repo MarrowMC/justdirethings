@@ -3,10 +3,10 @@ namespace justdirethings
 // Canonical recipe & lookup tables for Just Dire Things (1.6.11):
 // - All 15 `justdirethings:goospread` recipes
 // - All 6 `justdirethings:fluiddrop` recipes
-// - All 9 JDT fuels + vanilla solid fuels (arbitrary modded fuels: GAP-MA-04)
-// - Vanilla + JDT smelting/smoking tables for SMELTER/SMOKER (arbitrary datapack: GAP-ART-06)
+// - All 9 JDT fuels + vanilla solid fuels + live `WorldRead.item_fuel_info` (`COOKING_FUEL`)
+// - Live `WorldRead.match_cooking` smelting/smoking for SMELTER/SMOKER with offline SimHost tables
 // - Exact `eval_ability_smithing` (151 pairs) & `eval_paxel_smithing` (2 paxels)
-//   ready for `marrow:custom_smithing` (GAP-JDT-02).
+//   wired to `marrow:custom_smithing` via `.CraftEval`.
 
 /// One `justdirethings:goospread` recipe match result.
 pub struct GooSpreadMatch {
@@ -105,7 +105,7 @@ pub fn match_fluid_drop(input: FluidKind, catalyst_hash: u64) -> FluidKind {
 
 /// Returns `(burn_ticks, speed_multiplier, remainder_item_hash)` for a solid fuel item.
 /// Returns `(0, 1, 0)` if `item_hash` is not a known fuel.
-/// (Arbitrary third-party/datapack `COOKING_FUEL` items await `GAP-MA-04`.)
+/// Offline fallback for `fuel_info_live` (which queries `WorldRead.item_fuel_info`).
 pub fn fuel_info(item_hash: u64) -> (i32, i32, u64) {
     if item_hash == 0u64 { return (0i32, 1i32, 0u64) }
     // 9 JDT fuels (exact upstream `furnace_fuels.json` + `Coal_T1..4` multipliers)
@@ -160,7 +160,7 @@ pub fn jdt_coal_multiplier(item_hash: u64) -> i32 {
 }
 
 /// Returns the smelted output item hash for `Ability.SMELTER` (`0` if none).
-/// (Arbitrary modded/datapack smelting recipes await `GAP-ART-06`.)
+/// Offline fallback for `smelt_output_live` (which queries `WorldRead.match_cooking`).
 pub fn smelt_output_builtin(item_hash: u64) -> u64 {
     if item_hash == jdt_hash("raw_ferricore") { return jdt_hash("ferricore_ingot") }
     if item_hash == jdt_hash("raw_blazegold") { return jdt_hash("blazegold_ingot") }
@@ -189,7 +189,7 @@ pub fn smelt_output_builtin(item_hash: u64) -> u64 {
 }
 
 /// Returns the smoked output item hash for `Ability.SMOKER` (`0` if none).
-/// (Arbitrary modded/datapack smoking recipes await `GAP-ART-06`.)
+/// Offline fallback for `smoke_output_live` (which queries `WorldRead.match_cooking`).
 pub fn smoke_output_builtin(item_hash: u64) -> u64 {
     if item_hash == full_hash("minecraft:beef") { return full_hash("minecraft:cooked_beef") }
     if item_hash == full_hash("minecraft:porkchop") { return full_hash("minecraft:cooked_porkchop") }
@@ -205,7 +205,7 @@ pub fn smoke_output_builtin(item_hash: u64) -> u64 {
 
 /// Evaluates a `justdirethings:ability` smithing recipe (template must be empty).
 /// Returns the updated `installed_abilities` and `enabled_abilities` masks, or `.None`
-/// if unsupported, already installed, or disabled in config. Ready for `GAP-JDT-02`.
+/// if unsupported, already installed, or disabled in config.
 pub fn eval_ability_smithing(
     template_hash: u64,
     base_hash: u64,
@@ -226,7 +226,7 @@ pub fn eval_ability_smithing(
 
 /// Evaluates a `justdirethings:paxel` smithing recipe (`pickaxe` + `axe` + `shovel`).
 /// Returns `(result_item_hash, merged_installed, merged_enabled, merged_fe)`.
-/// Ready for `GAP-JDT-02` (enchantment merging runs on the `MCP1` patch when wired).
+/// Enchantment merging runs in `on_craft_eval` via `item_enchantments_for` and `enchantment_check`.
 pub fn eval_paxel_smithing(
     template_hash: u64,
     base_hash: u64,
@@ -368,4 +368,283 @@ pub fn is_lawnmower_state_name(s: str) -> bool {
 pub fn is_skysweeper_state_name(s: str) -> bool {
     s == "minecraft:sand" || s == "minecraft:red_sand" || s == "minecraft:gravel"
         || s.ends_with("_concrete_powder")
+}
+/// Resolves `(burn_ticks, speed_mult, remainder_hash)` using live `WorldRead.item_fuel_info`
+/// (supports all vanilla, JDT, and third-party/datapack `COOKING_FUEL` items), preserving
+/// JDT's `2/4/8/16x` coal burn-speed multipliers and falling back to `fuel_info` in offline `SimHost`.
+pub fn fuel_info_live(dim: i32, item_hash: u64, meta_id: u32) -> (i32, i32, u64) needs { marrow.WorldRead } {
+    if item_hash == 0u64 { return (0i32, 1i32, 0u64) }
+    let jdt_m: i32 = jdt_coal_multiplier(item_hash)
+    if marrow.WorldRead.item_fuel_info(dim, item_hash, meta_id) is .Some(fi) {
+        if fi.burn_ticks > 0i32 {
+            let mult: i32 = if jdt_m > 0i32 { jdt_m } else { 1i32 }
+            return (fi.burn_ticks, mult, fi.remainder_hash)
+        }
+    }
+    fuel_info(item_hash)
+}
+
+/// Resolves smelting output `(item_hash, count, meta_id)` via live `WorldRead.match_cooking`
+/// (with built-in fallback for offline `SimHost`).
+pub fn smelt_output_live(dim: i32, item_hash: u64, meta_id: u32) -> Option<JdtStack> needs { marrow.WorldRead, marrow.Data } {
+    if item_hash == 0u64 { return .None }
+    if marrow.Data.tag_has(jdt_hash("auto_smelt_deny"), resource.key_from_bits(item_hash)) { return .None }
+    if marrow.WorldRead.match_cooking(dim, marrow.COOKING_SMELTING, item_hash, meta_id) is .Some(cm) {
+        let st: JdtStack = stack_from_handle(cm.result)
+        if !st.is_empty() { return .Some(st) }
+    }
+    let bh: u64 = smelt_output_builtin(item_hash)
+    if bh != 0u64 { .Some(JdtStack { item_hash: bh, count: 1u32, meta_id: 0u32 }) } else { .None }
+}
+
+/// Resolves smoking output `(item_hash, count, meta_id)` via live `WorldRead.match_cooking`
+/// (with built-in fallback for offline `SimHost`).
+pub fn smoke_output_live(dim: i32, item_hash: u64, meta_id: u32) -> Option<JdtStack> needs { marrow.WorldRead, marrow.Data } {
+    if item_hash == 0u64 { return .None }
+    if marrow.Data.tag_has(jdt_hash("auto_smoke_deny"), resource.key_from_bits(item_hash)) { return .None }
+    if marrow.WorldRead.match_cooking(dim, marrow.COOKING_SMOKING, item_hash, meta_id) is .Some(cm) {
+        let st: JdtStack = stack_from_handle(cm.result)
+        if !st.is_empty() { return .Some(st) }
+    }
+    let bh: u64 = smoke_output_builtin(item_hash)
+    if bh != 0u64 { .Some(JdtStack { item_hash: bh, count: 1u32, meta_id: 0u32 }) } else { .None }
+}
+
+/// Returns `true` if `type_hash` is denied from `CreatureCatcher` capture.
+pub fn is_creature_catcher_denied(type_hash: u64) -> bool needs { marrow.Data } {
+    type_hash == 0u64
+        || type_hash == full_hash("minecraft:player")
+        || type_hash == full_hash("minecraft:ender_dragon")
+        || type_hash == full_hash("minecraft:item")
+        || type_hash == full_hash("minecraft:experience_orb")
+        || marrow.Data.tag_has(jdt_hash("creature_catcher_deny"), resource.key_from_bits(type_hash))
+}
+
+/// Returns `true` if `type_hash` is denied from `NOAI`.
+pub fn is_no_ai_denied(type_hash: u64) -> bool needs { marrow.Data } {
+    type_hash == full_hash("minecraft:ender_dragon")
+        || type_hash == full_hash("minecraft:wither")
+        || type_hash == full_hash("minecraft:warden")
+        || marrow.Data.tag_has(jdt_hash("no_ai_deny"), resource.key_from_bits(type_hash))
+}
+
+/// Returns `true` if `type_hash` is denied from `PolymorphicWandV2` target capture.
+pub fn is_polymorph_target_denied(type_hash: u64) -> bool needs { marrow.Data } {
+    type_hash == 0u64
+        || type_hash == full_hash("minecraft:player")
+        || type_hash == full_hash("minecraft:ender_dragon")
+        || type_hash == full_hash("minecraft:wither")
+        || type_hash == full_hash("minecraft:warden")
+        || marrow.Data.tag_has(jdt_hash("polymorphic_target_deny"), resource.key_from_bits(type_hash))
+}
+
+/// Returns `true` if `type_hash` is denied from `ParadoxMachine` entity snapshot.
+pub fn is_paradox_entity_denied(type_hash: u64) -> bool needs { marrow.Data } {
+    type_hash == 0u64
+        || type_hash == full_hash("minecraft:player")
+        || type_hash == full_hash("minecraft:item")
+        || type_hash == full_hash("minecraft:experience_orb")
+        || type_hash == full_hash("minecraft:ender_dragon")
+        || type_hash == jdt_hash("time_wand_entity")
+        || type_hash == jdt_hash("paradox_entity")
+        || type_hash == jdt_hash("portal_entity")
+        || type_hash == jdt_hash("decoy_entity")
+        || marrow.Data.tag_has(jdt_hash("paradox_deny"), resource.key_from_bits(type_hash))
+}
+
+/// Returns `true` if `type_hash` is denied from portal / swapper entity teleportation.
+pub fn is_teleport_denied(type_hash: u64) -> bool needs { marrow.Data } {
+    type_hash == 0u64
+        || type_hash == jdt_hash("time_wand_entity")
+        || type_hash == jdt_hash("paradox_entity")
+        || type_hash == jdt_hash("portal_entity")
+        || marrow.Data.tag_has(full_hash("c:teleporting_not_supported"), resource.key_from_bits(type_hash))
+}
+
+/// Returns `true` if block `block_hash` is denied from `BlockSwapper`.
+pub fn is_swapper_denied(block_hash: u64) -> bool needs { marrow.Data } {
+    block_hash != 0u64 && marrow.Data.tag_has(jdt_hash("swapper_deny"), resource.key_from_bits(block_hash))
+}
+
+/// Returns `true` if block `block_hash` is denied from `TimeWand` acceleration.
+pub fn is_tick_speed_denied(block_hash: u64) -> bool needs { marrow.Data } {
+    block_hash != 0u64 && marrow.Data.tag_has(jdt_hash("tick_speed_deny"), resource.key_from_bits(block_hash))
+}
+
+/// Returns `true` if block `block_hash` is denied from `Clicker` fake-player clicks.
+pub fn is_no_autoclick(block_hash: u64) -> bool needs { marrow.Data } {
+    block_hash != 0u64 && marrow.Data.tag_has(jdt_hash("noautoclick"), resource.key_from_bits(block_hash))
+}
+
+/// Returns `true` if item `item_hash` is denied from `FuelCanister`.
+pub fn is_fuel_canister_denied(item_hash: u64) -> bool needs { marrow.Data } {
+    item_hash == 0u64
+        || item_hash == full_hash("minecraft:lava_bucket")
+        || item_hash == jdt_hash("fuel_canister")
+        || marrow.Data.tag_has(jdt_hash("deny_fuel_canister"), resource.key_from_bits(item_hash))
+}
+
+/// Returns `true` when a paxel/shovel can flatten `base_id` into `minecraft:dirt_path`.
+pub fn is_shovel_flatten_base(base_id: str) -> bool {
+    base_id == "minecraft:grass_block"
+        || base_id == "minecraft:dirt"
+        || base_id == "minecraft:coarse_dirt"
+        || base_id == "minecraft:podzol"
+        || base_id == "minecraft:mycelium"
+        || base_id == "minecraft:rooted_dirt"
+}
+
+/// Returns `true` for vanilla neutral (non-harmful) effects skipped by `DEBUFFREMOVER`.
+pub fn is_neutral_effect(effect_hash: u64) -> bool {
+    effect_hash == full_hash("minecraft:glowing")
+        || effect_hash == full_hash("minecraft:bad_omen")
+        || effect_hash == full_hash("minecraft:trial_omen")
+        || effect_hash == full_hash("minecraft:raid_omen")
+}
+
+/// Decoded `PotionContents` summary for `potion_canister` and JDT bow abilities.
+pub struct DecodedPotion {
+    /// Canonical potion registry key hash.
+    pub potion_hash: u64
+    /// Primary `MobEffect` hash (`0` for water/awkward/mundane/thick).
+    pub effect_hash: u64
+    /// Primary duration in ticks.
+    pub duration: i32
+    /// Zero-based amplifier.
+    pub amp: u8
+    /// RGB24 tint color (`0x00RRGGBB`).
+    pub rgb: u32
+    /// Canonical potion ID string (e.g. `"minecraft:swiftness"`).
+    pub name: str
+}
+
+/// Looks up a potion stack's `PotionInfo` and canonical ID via `WorldRead.item_details_for` + `potion_list`.
+pub fn decode_potion_stack(item_hash: u64, meta_id: u32) -> Option<DecodedPotion> needs { marrow.WorldRead } {
+    if meta_id == marrow.META_ID_INVALID { return .None }
+    let .Some(det) = marrow.WorldRead.item_details_for(item_hash, meta_id) else { return .None }
+    if det.potion_hash == 0u64 { return .None }
+    let ph: u64 = det.potion_hash
+    let page: [marrow.PotionInfo; 64] = [marrow.potion_info_empty(); 64]
+    let off: u32 = 0u32
+    while off < 512u32 {
+        let n: u32 = marrow.WorldRead.potion_list(off, mut page)
+        if n == 0u32 { break }
+        let lim: u64 = if n > 64u32 { 64u64 } else { n.to_u64() }
+        let i: u64 = 0u64
+        while i < lim {
+            if page[i].id_hash == ph {
+                let nm: str = marrow.WorldRead.potion_id(ph) ?? ""
+                let rgb: u32 = if page[i].color_rgb != 0u32 { page[i].color_rgb & 0x00FF_FFFFu32 } else { 0x0038_5DC6u32 }
+                let amp: u8 = if page[i].primary_amplifier > 255u16 { 255u8 } else { page[i].primary_amplifier.to_u8() }
+                return .Some(DecodedPotion {
+                    potion_hash: ph,
+                    effect_hash: page[i].primary_effect_hash,
+                    duration: page[i].primary_duration,
+                    amp,
+                    rgb,
+                    name: move nm,
+                })
+            }
+            i += 1u64
+        }
+        if n < 64u32 { break }
+        off += n
+    }
+    let nm: str = marrow.WorldRead.potion_id(ph) ?? ""
+    .Some(DecodedPotion {
+        potion_hash: ph,
+        effect_hash: 0u64,
+        duration: 0i32,
+        amp: 0u8,
+        rgb: 0x0038_5DC6u32,
+        name: move nm,
+    })
+}
+
+/// Applies a stored potion's effect(s) (including `turtle_master`'s second effect) to `target_bits`.
+pub fn apply_potion_effects_to(
+    target_bits: u64,
+    potion_hash: u64,
+    effect_hash: u64,
+    base_duration: i32,
+    amp: u8,
+    dur_scale: f32,
+) needs { marrow.WorldWrite } {
+    if target_bits == 0u64 || effect_hash == 0u64 { return }
+    let fl: u8 = marrow.EFFECT_APPLY_SHOW_PARTICLES | marrow.EFFECT_APPLY_SHOW_ICON | marrow.EFFECT_APPLY_BYPASS_HURT_TIME
+    let dur: i32 = if base_duration <= 1i32 {
+        1i32
+    } else {
+        let scaled: i32 = (base_duration.to_f32() * dur_scale).to_i32()
+        if scaled < 20i32 { 20i32 } else { scaled }
+    }
+    let _ = marrow.WorldWrite.entity_effect_ex(target_bits, effect_hash, dur, amp, fl)
+    if potion_hash == full_hash("minecraft:turtle_master")
+        || potion_hash == full_hash("minecraft:long_turtle_master") {
+        let _ = marrow.WorldWrite.entity_effect_ex(target_bits, full_hash("minecraft:resistance"), dur, 2u8, fl)
+    } else if potion_hash == full_hash("minecraft:strong_turtle_master") {
+        let _ = marrow.WorldWrite.entity_effect_ex(target_bits, full_hash("minecraft:resistance"), dur, 3u8, fl)
+    }
+}
+
+/// Reads an entity's serialized SNBT bounded by `MAX_CAPTURED_SNBT_BYTES` (so `spawn_entity_nbt` never rejects it).
+pub fn read_entity_snbt_bounded(eid: ai.EntityId, flags: u32) -> Option<str> needs { marrow.WorldRead } {
+    if eid.bits == 0u64 { return .None }
+    let buf: Vec<u8> = Vec.filled<u8>(MAX_CAPTURED_SNBT_BYTES, 0u8)
+    let n: i64 = marrow.WorldRead.entity_save_nbt(eid, flags, mut buf.view_of_mut())
+    if n <= 0i64 || n.to_u64() > MAX_CAPTURED_SNBT_BYTES { return .None }
+    let sl: [u8] = buf[0u64..n.to_u64()]
+    try { .Some(std.text.from_utf8_slice(sl)?) } catch { std.Malformed { .. } => .None }
+}
+
+/// Reads an entity's plain display name (up to 64 UTF-8 bytes).
+pub fn read_entity_name_bounded(eid: ai.EntityId) -> str needs { marrow.WorldRead } {
+    let buf: [u8; 64] = [0u8; 64]
+    let n: i64 = marrow.WorldRead.entity_display_name(eid, mut buf)
+    if n <= 0i64 { return "Creature".clone() }
+    let len: u64 = if n.to_u64() > 64u64 { 64u64 } else { n.to_u64() }
+    let opt: Option<str> = try { .Some(std.text.from_utf8_slice(buf[0u64..len])?) } catch { std.Malformed { .. } => .None }
+    match opt {
+        .Some(s) => if s.is_empty() { "Creature".clone() } else { s },
+        .None => "Creature".clone(),
+    }
+}
+
+/// Builds a `hash -> "ns:path"` lookup map for `minecraft:enchantment` via `Data.registry_ids`.
+pub fn load_enchantment_name_map() -> Map<u64, str> needs { marrow.Data } {
+    let m: Map<u64, str> = Map.new<u64, str>()
+    let rh: u64 = full_hash("minecraft:enchantment")
+    let probe: [u8; 0] = []
+    let total: i64 = marrow.Data.registry_ids(rh, mut probe)
+    if total > 0i64 && total <= 524288i64 {
+        let buf: Vec<u8> = Vec.filled<u8>(total.to_u64(), 0u8)
+        let got: i64 = marrow.Data.registry_ids(rh, mut buf.view_of_mut())
+        if got > 0i64 && got <= total {
+            let txt: str = std.text.from_utf8_slice(buf[0u64..got.to_u64()]) ?? ""
+            let lines: Vec<str> = txt.lines()
+            let i: u64 = 0u64
+            while i < lines.len() {
+                let s: str = lines[i].trim()
+                if !s.is_empty() {
+                    let h: u64 = full_hash(s)
+                    m.insert(h, move s)
+                }
+                i += 1u64
+            }
+        }
+    }
+    if m.is_empty() {
+        let builtins: [str; 12] = [
+            "minecraft:efficiency", "minecraft:fortune", "minecraft:silk_touch",
+            "minecraft:unbreaking", "minecraft:mending", "minecraft:sharpness",
+            "minecraft:smite", "minecraft:bane_of_arthropods", "minecraft:knockback",
+            "minecraft:fire_aspect", "minecraft:looting", "minecraft:vanishing_curse",
+        ]
+        let i: u64 = 0u64
+        while i < 12u64 {
+            m.insert(full_hash(builtins[i]), builtins[i].clone())
+            i += 1u64
+        }
+    }
+    m
 }

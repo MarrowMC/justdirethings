@@ -1,0 +1,9 @@
+{
+  "type": "marrow:custom_smithing",
+  "id": "justdirethings:ability",
+  "base": "justdirethings:celestigem_paxel",
+  "addition": "justdirethings:upgrade_smelter",
+  "result": {
+    "id": "justdirethings:celestigem_paxel"
+  }
+}

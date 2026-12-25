@@ -1,0 +1,9 @@
+{
+  "type": "marrow:custom_smithing",
+  "id": "justdirethings:ability",
+  "base": "justdirethings:blazegold_boots",
+  "addition": "justdirethings:upgrade_groundstomp",
+  "result": {
+    "id": "justdirethings:blazegold_boots"
+  }
+}

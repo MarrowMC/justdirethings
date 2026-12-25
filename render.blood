@@ -20,6 +20,14 @@ pub struct RenderCache {
     pub beams: Vec<marrow.BeamSegment>
     /// Billboard 3D text builder (Time Wand multipliers & Goo progress).
     pub texts: marrow.WorldTextBuilder
+    /// Translucent/overlay `WorldBlockInstance` buffer (Goo 12-stage pattern, Eclipse Gate, Paradox).
+    pub blocks: Vec<marrow.WorldBlockInstance>
+    /// Preview `WorldEntityInstance` buffer (Paradox ghosts, Decoy mannequin, Creature Catcher preview).
+    pub entities: Vec<marrow.WorldEntityInstance>
+    /// Cached `goopatternblock[goostage=0..11]` blockstate IDs.
+    pub goo_stage_sids: [u32; 12]
+    /// Whether `goo_stage_sids` has been populated.
+    pub goo_sids_ready: bool
 }
 
 /// Creates an empty `RenderCache`.
@@ -28,6 +36,10 @@ pub fn RenderCache.new() -> RenderCache {
         lines: Vec.new<marrow.BeamSegment>(),
         beams: Vec.new<marrow.BeamSegment>(),
         texts: marrow.WorldTextBuilder.new(),
+        blocks: Vec.new<marrow.WorldBlockInstance>(),
+        entities: Vec.new<marrow.WorldEntityInstance>(),
+        goo_stage_sids: [0u32; 12],
+        goo_sids_ready: false,
     }
 }
 
@@ -142,13 +154,45 @@ priv fn emit_portal_ring(mut out: Vec<marrow.BeamSegment>, cam: marrow.CameraPos
 }
 
 /// Submits all active 3D JDT overlays in `dim`.
-pub fn render_world_overlays(mut rc: RenderCache, snap: ClientRenderSnap, dim: i32) needs { marrow.Gpu } {
+pub fn render_world_overlays(mut rc: RenderCache, snap: ClientRenderSnap, dim: i32, local_pid: u32) needs { marrow.Gpu, marrow.WorldRead } {
     rc.lines.clear()
     rc.beams.clear()
     rc.texts.clear()
+    rc.blocks.clear()
+    rc.entities.clear()
+
+    // Held filled Creature Catcher: show a miniature 3D release preview on the targeted block face.
+    if local_pid != 0u32 {
+        let sel: u32 = marrow.WorldRead.player_selected_slot(local_pid.to_u64())
+        if sel <= 8u32 {
+            let hs: JdtStack = stack_from_handle(marrow.WorldRead.player_slot_get(local_pid, sel.to_u16()))
+            if hs.item_hash == jdt_hash("creaturecatcher") && hs.meta_id != 0u32 && hs.is_valid() {
+                let cd: JdtItemData = read_item_data_live(hs.meta_id)
+                if cd.cap_type_hash != 0u64 {
+                    if player_eye_ray(local_pid) is .Some((eye, dir)) {
+                        if marrow.WorldRead.raycast_shapes(dim, eye, dir, 5.0f32, marrow.RAYCAST_OUTLINE) is .Some(hit) {
+                            if hit.face <= 5u8 {
+                                let tp: BlockCoord = BlockCoord.new(dim, hit.x, hit.y, hit.z).offset(hit.face)
+                                rc.entities.push(marrow.WorldEntityInstance {
+                                    type_hash: cd.cap_type_hash,
+                                    pos: [tp.x.to_f64(), tp.y.to_f64(), tp.z.to_f64()],
+                                    yaw_deg: 140.0f32,
+                                    pitch_deg: 0.0f32,
+                                    scale: 1.0f32,
+                                    flags: marrow.WORLD_ENTITY_FLAG_SPAWNER_FIT | marrow.WORLD_ENTITY_FLAG_FULLBRIGHT,
+                                })
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     if snap.areas.is_empty() && snap.goo_faces.is_empty() && snap.portals.is_empty()
         && snap.accels.is_empty() && snap.beams.is_empty() && snap.highlights.is_empty()
-        && snap.anomalies.is_empty() {
+        && snap.anomalies.is_empty() && snap.ghost_blocks.is_empty() && snap.ghost_entities.is_empty()
+        && rc.entities.is_empty() {
         return
     }
     let cam: marrow.CameraPose = marrow.Gpu.camera_pose()
@@ -189,6 +233,30 @@ pub fn render_world_overlays(mut rc: RenderCache, snap: ClientRenderSnap, dim: i
             let z: f64 = gf.target.z.to_f64()
             let h: f64 = 0.08f64 + frac * 0.94f64
             emit_box(mut rc.lines, cam, x - 0.01f64, y - 0.01f64, z - 0.01f64, x + 1.01f64, y + h, z + 1.01f64, col, 2.5f32, false)
+            if !rc.goo_sids_ready {
+                let st_i: u64 = 0u64
+                while st_i < 12u64 {
+                    rc.goo_stage_sids[st_i] = marrow.WorldRead.block_state_id("justdirethings:goopatternblock[goostage=${st_i}]") ?? 0u32
+                    st_i += 1u64
+                }
+                rc.goo_sids_ready = true
+            }
+            let stage: u64 = ((gf.progress.to_u32() * 11u32) / 255u32).to_u64()
+            let gsid: u32 = rc.goo_stage_sids[if stage > 11u64 { 11u64 } else { stage }]
+            if gsid != 0u32 && rc.blocks.len() < 512u64 {
+                rc.blocks.push(marrow.WorldBlockInstance {
+                    pos: [x - 0.002f64, y - 0.002f64, z - 0.002f64],
+                    state_id: gsid,
+                    scale: [1.004f32, 1.004f32, 1.004f32],
+                    tint_rgba: (col & 0xFFFF_FF00u32) | 0xD8u32,
+                    clip_y_min: 0.0f32,
+                    clip_y_max: 1.0f32,
+                    cull_mask: 0u8,
+                    block_light: 15u8,
+                    sky_light: 15u8,
+                    flags: marrow.WORLD_BLOCK_AUTO_LIGHT | marrow.WORLD_BLOCK_DEPTH_BIAS,
+                })
+            }
             let pct: u32 = (gf.progress.to_u32() * 100u32) / 255u32
             let _ = rc.texts.push("${pct}%", [x + 0.5f64, y + 1.25f64, z + 0.5f64], id_q, 0.025f32, col, txt_fl, 15u8, 15u8)
         }
@@ -271,6 +339,55 @@ pub fn render_world_overlays(mut rc: RenderCache, snap: ClientRenderSnap, dim: i
     }
     if !rc.beams.is_empty() {
         marrow.Gpu.line_draw(rc.beams.view_of(), false)
+    }
+    // 8. Translucent ghost blocks (Eclipse Gate + Paradox Machine preview).
+    i = 0u64
+    while i < snap.ghost_blocks.len() && rc.blocks.len() < 512u64 {
+        let gp: BlockCoord = snap.ghost_blocks[i].pos
+        if gp.dim == dim {
+            if marrow.WorldRead.block_state_id(snap.ghost_blocks[i].state_name) is .Some(sid) {
+                if sid != 0u32 {
+                    rc.blocks.push(marrow.WorldBlockInstance {
+                        pos: [gp.x.to_f64() + 0.002f64, gp.y.to_f64() + 0.002f64, gp.z.to_f64() + 0.002f64],
+                        state_id: sid,
+                        scale: [0.996f32, 0.996f32, 0.996f32],
+                        tint_rgba: snap.ghost_blocks[i].rgba,
+                        clip_y_min: 0.0f32,
+                        clip_y_max: 1.0f32,
+                        cull_mask: 0u8,
+                        block_light: 12u8,
+                        sky_light: 12u8,
+                        flags: marrow.WORLD_BLOCK_AUTO_LIGHT | marrow.WORLD_BLOCK_DEPTH_BIAS | marrow.WORLD_BLOCK_BIOME_TINT,
+                    })
+                }
+            }
+        }
+        i += 1u64
+    }
+
+    // 9. Ghost / preview entities (Decoy mannequin + Paradox Machine preview).
+    i = 0u64
+    while i < snap.ghost_entities.len() && rc.entities.len() < 256u64 {
+        let ge: ClientGhostEntity = snap.ghost_entities[i]
+        if ge.dim == dim {
+            let sc: f32 = if ge.scale_c == 0u16 { 1.0f32 } else { ge.scale_c.to_f32() * 0.01f32 }
+            rc.entities.push(marrow.WorldEntityInstance {
+                type_hash: ge.type_hash,
+                pos: [ge.x_m.to_f64() * 0.001f64, ge.y_m.to_f64() * 0.001f64, ge.z_m.to_f64() * 0.001f64],
+                yaw_deg: ge.yaw_d.to_f32() * 0.1f32,
+                pitch_deg: 0.0f32,
+                scale: sc,
+                flags: if ge.fullbright { marrow.WORLD_ENTITY_FLAG_FULLBRIGHT } else { 0u32 },
+            })
+        }
+        i += 1u64
+    }
+
+    if !rc.blocks.is_empty() {
+        let _ = marrow.Gpu.world_block_draw(rc.blocks.view_of())
+    }
+    if !rc.entities.is_empty() {
+        let _ = marrow.Gpu.world_entity_draw(rc.entities.view_of())
     }
     if !rc.texts.cmds.is_empty() {
         let _ = marrow.Gpu.world_text_draw(rc.texts.cmds.view_of(), rc.texts.pool.view_of())

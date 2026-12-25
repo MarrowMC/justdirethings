@@ -1,0 +1,9 @@
+{
+  "type": "marrow:custom_smithing",
+  "id": "justdirethings:ability",
+  "base": "justdirethings:bow_ferricore",
+  "addition": "justdirethings:upgrade_potionarrow",
+  "result": {
+    "id": "justdirethings:bow_ferricore"
+  }
+}

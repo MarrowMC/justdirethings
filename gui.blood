@@ -73,6 +73,10 @@ pub struct ClientUiState {
     pub local_pid: u32
     /// Whether night-vision lightmap override is currently active.
     pub nv_active: bool
+    /// Whether the looping `paradox_ambient` client sound voice is active.
+    pub paradox_voice_on: bool
+    /// Whether any `MOBSCANNER` entity glow override is currently pushed.
+    pub glow_active: bool
     /// Latest server-synced 3D render snapshot.
     pub render_snap: ClientRenderSnap
 }
@@ -99,6 +103,8 @@ pub fn ClientUiState.new() -> ClientUiState {
         text_focused: false,
         local_pid: 0u32,
         nv_active: false,
+        paradox_voice_on: false,
+        glow_active: false,
         render_snap: ClientRenderSnap.new(),
     }
 }
@@ -688,7 +694,7 @@ priv fn render_machine_screen(
                 send_c2s(ch, .MachineSet { pos: m.pos, field: MF_SWAP_BLOCKS, value: if m.swap_blocks { 0i32 } else { 1i32 } })
             }
             let se: str = if m.swap_entities { "Ent:ON" } else { "Ent:OFF" }
-            if btn(th, "jdt.sw.e", se, marrow.rect(cx, py + 66.0f32, 56.0f32, 15.0f32), true, "Swap players", mut cs, mx, my) {
+            if btn(th, "jdt.sw.e", se, marrow.rect(cx, py + 66.0f32, 56.0f32, 15.0f32), true, "Swap entities", mut cs, mx, my) {
                 send_c2s(ch, .MachineSet { pos: m.pos, field: MF_SWAP_ENTITIES, value: if m.swap_entities { 0i32 } else { 1i32 } })
             }
         } else if m.kind == .PlayerAccessor {
@@ -706,8 +712,8 @@ priv fn render_machine_screen(
                 f += 1u8
             }
         } else if m.kind == .ParadoxMachine {
-            label("jdt.px.c", "Saved: ${m.paradox_snap.len()}", cx, py + 24.0f32, COL_INK_DARK, false)
-            if btn(th, "jdt.px.sn", "Snap", marrow.rect(cx, py + 38.0f32, 54.0f32, 15.0f32), true, "Snapshot ores in area", mut cs, mx, my) {
+            label("jdt.px.c", "B:${m.paradox_snap.len()} E:${m.paradox_entities.len()}", cx, py + 24.0f32, COL_INK_DARK, false)
+            if btn(th, "jdt.px.sn", "Snap", marrow.rect(cx, py + 38.0f32, 54.0f32, 15.0f32), true, "Snapshot ores and mobs in area", mut cs, mx, my) {
                 send_c2s(ch, .ParadoxAction { pos: m.pos, mode: 0u8 })
             }
             if btn(th, "jdt.px.rs", "Restore", marrow.rect(cx, py + 56.0f32, 54.0f32, 15.0f32), true, "Restore snapshot", mut cs, mx, my) {
@@ -715,6 +721,10 @@ priv fn render_machine_screen(
             }
             if btn(th, "jdt.px.cl", "Clear", marrow.rect(cx, py + 74.0f32, 54.0f32, 15.0f32), true, "Clear snapshot", mut cs, mx, my) {
                 send_c2s(ch, .ParadoxAction { pos: m.pos, mode: 1u8 })
+            }
+            let gl: str = if m.paradox_render { "Ghost:ON" } else { "Ghost:OFF" }
+            if btn(th, "jdt.px.gh", gl, marrow.rect(px + pw - 74.0f32, py + 74.0f32, 66.0f32, 15.0f32), true, "Toggle ghost preview", mut cs, mx, my) {
+                send_c2s(ch, .MachineSet { pos: m.pos, field: MF_PARADOX_RENDER, value: if m.paradox_render { 0i32 } else { 1i32 } })
             }
         } else if m.kind == .ItemCollector {
             label("jdt.ic.l", "Collects items", cx, py + 28.0f32, COL_INK_DARK, false)
@@ -766,7 +776,11 @@ priv fn render_item_container_screen(
         label("jdt.pc.t", "Potion Canister", px + 8.0f32, py + 6.0f32, COL_INK_DARK, false)
         draw_vbar(marrow.rect(px + 12.0f32, py + 20.0f32, 14.0f32, 50.0f32), d.potion_mb.to_i64(), POTION_CANISTER_MAX_MB.to_i64(), (d.potion_rgb << 8u32) | 0xFFu32, 0xFFFF_FF66u32, "${d.potion_mb} / ${POTION_CANISTER_MAX_MB} mB", mut cs, mx, my)
         draw_slot(th, "jdt.pc.s0", JdtStack.empty(), px + 79.0f32, py + 32.0f32, 0u8, 0u16, false, ch, mut cs, mx, my)
-        label_center("jdt.pc.a", "${d.potion_mb} / ${POTION_CANISTER_MAX_MB} mB", px + 88.0f32, py + 56.0f32, COL_INK_DARK, false)
+        label_center("jdt.pc.a", "${d.potion_mb} / ${POTION_CANISTER_MAX_MB} mB", px + 88.0f32, py + 54.0f32, COL_INK_DARK, false)
+        if d.potion_mb > 0i32 && !d.potion_name.is_empty() {
+            let short_p: str = if d.potion_name.starts_with("minecraft:") { d.potion_name[10u64..d.potion_name.len()].clone() } else { d.potion_name.clone() }
+            label_center("jdt.pc.n", short_p, px + 88.0f32, py + 65.0f32, COL_INK_MUTED, false)
+        }
     }
     if btn(th, "jdt.ic.x", "X", marrow.rect(px + pw - 20.0f32, py + 4.0f32, 14.0f32, 14.0f32), true, "Close", mut cs, mx, my) {
         send_c2s(ch, .CloseScreen)
@@ -787,7 +801,7 @@ priv fn render_tool_settings_screen(
     mx: f32,
     my: f32,
 ) needs { marrow.Ui, marrow.WorldRead, marrow.Net } {
-    let pw: f32 = 240.0f32
+    let pw: f32 = 264.0f32
     let ph: f32 = 188.0f32
     let px: f32 = kit_vanilla.snap_px((vw - pw) * 0.5f32)
     let py: f32 = kit_vanilla.snap_px((vh - ph) * 0.5f32)
@@ -847,16 +861,25 @@ priv fn render_tool_settings_screen(
             let p: AbilityParams = item_ability_params(cur.item_hash, ab)
             if p.max_val > p.min_val {
                 let v: i32 = d.ab_value(cur.item_hash, ab)
-                if btn(th, "jdt.ts.vm.${ab}", "-", marrow.rect(well.x + 114.0f32, ry + 1.0f32, 14.0f32, 15.0f32), v > p.min_val, "", mut cs, mx, my) {
+                if btn(th, "jdt.ts.vm.${ab}", "-", marrow.rect(well.x + 98.0f32, ry + 1.0f32, 13.0f32, 15.0f32), v > p.min_val, "", mut cs, mx, my) {
                     send_c2s(ch, .ToolSet { slot: cs.tool_sel_slot, ab, op: 2u8, value: v - p.step })
                 }
-                label_center("jdt.ts.vv.${ab}", "${v}", well.x + 139.0f32, ry + 4.0f32, COL_AQUA, true)
-                if btn(th, "jdt.ts.vp.${ab}", "+", marrow.rect(well.x + 150.0f32, ry + 1.0f32, 14.0f32, 15.0f32), v < p.max_val, "", mut cs, mx, my) {
+                label_center("jdt.ts.vv.${ab}", "${v}", well.x + 121.0f32, ry + 4.0f32, COL_AQUA, true)
+                if btn(th, "jdt.ts.vp.${ab}", "+", marrow.rect(well.x + 131.0f32, ry + 1.0f32, 13.0f32, 15.0f32), v < p.max_val, "", mut cs, mx, my) {
                     send_c2s(ch, .ToolSet { slot: cs.tool_sel_slot, ab, op: 2u8, value: v + p.step })
                 }
             }
+            if ab_is_triggerable(ab) {
+                let kl: str = if cs.binding_ab == ab { "..." } else { key_code_short(d.ab_key(ab)) }
+                if btn(th, "jdt.ts.kb.${ab}", kl, marrow.rect(well.x + well.w - 100.0f32, ry + 1.0f32, 28.0f32, 15.0f32), true, "Bind key (Esc clears)", mut cs, mx, my) {
+                    cs.binding_ab = if cs.binding_ab == ab { 255u8 } else { ab }
+                }
+                if btn(th, "jdt.ts.go.${ab}", "Use", marrow.rect(well.x + well.w - 70.0f32, ry + 1.0f32, 28.0f32, 15.0f32), on, "Trigger ability now", mut cs, mx, my) {
+                    send_c2s(ch, .TriggerAbility { slot: cs.tool_sel_slot, ab })
+                }
+            }
             let ol: str = if on { "ON" } else { "OFF" }
-            if btn(th, "jdt.ts.at.${ab}", ol, marrow.rect(well.x + well.w - 42.0f32, ry + 1.0f32, 36.0f32, 15.0f32), cfg.ability_enabled(ab), "Toggle ability", mut cs, mx, my) {
+            if btn(th, "jdt.ts.at.${ab}", ol, marrow.rect(well.x + well.w - 40.0f32, ry + 1.0f32, 34.0f32, 15.0f32), cfg.ability_enabled(ab), "Toggle ability", mut cs, mx, my) {
                 send_c2s(ch, .ToolSet { slot: cs.tool_sel_slot, ab, op: 1u8, value: 0i32 })
             }
             row += 1u32

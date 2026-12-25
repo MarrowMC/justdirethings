@@ -1,0 +1,9 @@
+{
+  "type": "marrow:custom_smithing",
+  "id": "justdirethings:ability",
+  "base": "justdirethings:eclipsealloy_chestplate",
+  "addition": "justdirethings:upgrade_extinguish",
+  "result": {
+    "id": "justdirethings:eclipsealloy_chestplate"
+  }
+}

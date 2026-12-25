@@ -1,0 +1,9 @@
+{
+  "type": "marrow:custom_smithing",
+  "id": "justdirethings:ability",
+  "base": "justdirethings:eclipsealloy_leggings",
+  "addition": "justdirethings:upgrade_walkspeed",
+  "result": {
+    "id": "justdirethings:eclipsealloy_leggings"
+  }
+}

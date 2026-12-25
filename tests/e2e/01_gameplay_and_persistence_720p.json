@@ -1,7 +1,7 @@
 {
   "version": 1,
   "id": "01_gameplay_and_persistence_720p",
-  "title": "Just Dire Things working slice: fluids, goo, machines, GUIs, portals, audio, and persistence (720p)",
+  "title": "Just Dire Things: fluids, goo, machines, GUIs, portals, and persistence (720p)",
   "description": "Verifies creative tab (186 items), 68 blocks, 11 custom fluids, fluid-drop recipes, goo revival + Time Wand 64x spread, Generator T1 + Energy Transmitter + Block Breaker T2, Item Collector 3D area wireframe, Experience Holder, Inventory Holder, Fuel Canister, Tool Settings GUI, Ferricore Wrench, Eclipse Alloy Hoe tilling, Portal Gun linked portals, and save/quit/relaunch persistence with no ghost screen.",
   "mods": [
     "justdirethings"

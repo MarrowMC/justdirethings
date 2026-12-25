@@ -1,0 +1,9 @@
+{
+  "type": "marrow:custom_smithing",
+  "id": "justdirethings:ability",
+  "base": "justdirethings:blazegold_helmet",
+  "addition": "justdirethings:upgrade_mindfog",
+  "result": {
+    "id": "justdirethings:blazegold_helmet"
+  }
+}

@@ -1,0 +1,9 @@
+{
+  "type": "marrow:custom_smithing",
+  "id": "justdirethings:ability",
+  "base": "justdirethings:celestigem_sword",
+  "addition": "justdirethings:upgrade_dropteleport",
+  "result": {
+    "id": "justdirethings:celestigem_sword"
+  }
+}

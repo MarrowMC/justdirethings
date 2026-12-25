@@ -1,0 +1,10 @@
+{
+  "type": "marrow:custom_smithing",
+  "id": "justdirethings:paxel",
+  "template": "justdirethings:celestigem_pickaxe",
+  "base": "justdirethings:celestigem_axe",
+  "addition": "justdirethings:celestigem_shovel",
+  "result": {
+    "id": "justdirethings:celestigem_paxel"
+  }
+}

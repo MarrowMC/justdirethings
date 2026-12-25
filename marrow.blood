@@ -5,7 +5,7 @@ Mod {
     name: "Just Dire Things (Unofficial Marrow Port)"
     version: "0.0.1"
     side: .Both
-    sdk: "^0.3.8"
+    sdk: "^0.3.9"
     mc: ["26.4.1"]
     license: "MIT"
     description: "Tiered goo progression, 11 custom fluids, T1 and T2 automation machines, wireless energy, generators, portals, wands, canisters, and upgradeable Ferricore, Blazegold, Celestigem, and Eclipse Alloy gear. Unofficial Marrow port of Just Dire Things."
@@ -24,6 +24,7 @@ Mod {
         Link { key: "modmenu.curseforge", url: "https://www.curseforge.com/minecraft/mc-mods/just-dire-things" },
     ]
     has_config_screen: true
+    include_c_tags: true
     namespaces: ["justdirethings"]
     caps: [.Machine, .Render, .WorldRead, .WorldWrite, .Input, .Hud, .Assets, .Net, .Save]
     hooks: [
@@ -54,6 +55,11 @@ Mod {
         .NetS2c,
         .ConfigReload,
         .PortIo,
+        .CraftEval,
+        .EntityEvent,
+        .ProjectileEvent,
+        .LootModify,
+        .BlockAttack,
     ]
     deps: []
 }

@@ -1,0 +1,9 @@
+{
+  "type": "marrow:custom_smithing",
+  "id": "justdirethings:ability",
+  "base": "justdirethings:blazegold_shovel",
+  "addition": "justdirethings:upgrade_skysweeper",
+  "result": {
+    "id": "justdirethings:blazegold_shovel"
+  }
+}

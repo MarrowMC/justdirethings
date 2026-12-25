@@ -7,7 +7,7 @@ namespace justdirethings
 /// Wire magic for `justdirethings:data` (`"JDTD"` LE).
 priv const ID_MAGIC: u32 = 0x4454_444Au32
 /// Wire version for `justdirethings:data`.
-priv const ID_VERSION: u8 = 1u8
+priv const ID_VERSION: u8 = 2u8
 
 /// One saved destination in `portalgun_v2`.
 pub struct PortalFavorite {
@@ -108,10 +108,28 @@ pub struct JdtItemData {
     pub potion_mb: i32
     /// `potion_canister` tint RGB (`0x00RRGGBB`).
     pub potion_rgb: u32
-    /// `potion_canister` source potion item `meta_id`.
+    /// `potion_canister` source potion item `meta_id` (session-only hint).
     pub potion_meta: u32
+    /// `potion_canister` canonical `BuiltInRegistries.POTION` key hash (`0` when empty).
+    pub potion_hash: u64
+    /// `potion_canister` primary `MobEffect` registry key hash.
+    pub potion_effect_hash: u64
+    /// `potion_canister` primary effect duration in ticks.
+    pub potion_duration: i32
+    /// `potion_canister` primary effect zero-based amplifier.
+    pub potion_amp: u8
+    /// `potion_canister` canonical potion ID string (e.g. `"minecraft:swiftness"`).
+    pub potion_name: str
+    /// Captured entity type hash (`creaturecatcher` or `polymorphic_wand_v2` target).
+    pub cap_type_hash: u64
+    /// Captured entity display name (up to 64 UTF-8 bytes).
+    pub cap_name: str
+    /// Captured entity SNBT (up to `MAX_CAPTURED_SNBT_BYTES`).
+    pub cap_snbt: str
     /// `pocket_generator` fuel slot.
     pub pg_fuel: JdtStack
+    /// Canonical `MCP1` bytes for `pg_fuel` (preserves nested `fuel_canister` across reload).
+    pub pg_fuel_mcp1: Vec<u8>
     /// `pocket_generator` remaining burn ticks.
     pub pg_burn_left: i32
     /// `pocket_generator` max burn ticks.
@@ -146,7 +164,16 @@ pub fn JdtItemData.default() -> JdtItemData {
         potion_mb: 0i32,
         potion_rgb: 0x0038_5DC6u32,
         potion_meta: 0u32,
+        potion_hash: 0u64,
+        potion_effect_hash: 0u64,
+        potion_duration: 0i32,
+        potion_amp: 0u8,
+        potion_name: "".clone(),
+        cap_type_hash: 0u64,
+        cap_name: "".clone(),
+        cap_snbt: "".clone(),
         pg_fuel: JdtStack.empty(),
+        pg_fuel_mcp1: Vec.new<u8>(),
         pg_burn_left: 0i32,
         pg_burn_max: 0i32,
         pg_burn_mult: 1i32,
@@ -285,6 +312,9 @@ pub fn encode_item_data(d: JdtItemData) -> Vec<u8> {
         | (if d.has_bound { 2u8 } else { 0u8 })
         | (if d.copied.valid || d.copied.mask != 0x3Fu8 { 4u8 } else { 0u8 })
         | (if !d.pg_fuel.is_empty() || d.pg_burn_left > 0i32 { 8u8 } else { 0u8 })
+        | (if d.cap_type_hash != 0u64 { 16u8 } else { 0u8 })
+        | (if d.potion_hash != 0u64 || d.potion_effect_hash != 0u64 || !d.potion_name.is_empty() { 32u8 } else { 0u8 })
+        | (if !d.pg_fuel_mcp1.is_empty() && d.pg_fuel_mcp1.len() <= 4096u64 { 64u8 } else { 0u8 })
     b.push_byte(flags)
     bw_i32(mut b, d.energy)
     b.push_u64_le(d.installed_ab)
@@ -353,6 +383,22 @@ pub fn encode_item_data(d: JdtItemData) -> Vec<u8> {
             k += 1u64
         }
     }
+    if (flags & 16u8) != 0u8 {
+        b.push_u64_le(d.cap_type_hash)
+        bw_str(mut b, d.cap_name, 64u64)
+        bw_str(mut b, d.cap_snbt, MAX_CAPTURED_SNBT_BYTES)
+    }
+    if (flags & 32u8) != 0u8 {
+        b.push_u64_le(d.potion_hash)
+        b.push_u64_le(d.potion_effect_hash)
+        bw_i32(mut b, d.potion_duration)
+        b.push_byte(d.potion_amp)
+        bw_str(mut b, d.potion_name, 64u64)
+    }
+    if (flags & 64u8) != 0u8 {
+        b.push_u16_le(d.pg_fuel_mcp1.len().to_u16())
+        b.push_bytes(d.pg_fuel_mcp1.view_of())
+    }
     std.bytes.Bytes.into_vec(move b)
 }
 
@@ -360,7 +406,8 @@ pub fn encode_item_data(d: JdtItemData) -> Vec<u8> {
 pub fn decode_item_data(src: [u8]) -> Option<JdtItemData> {
     let r: ByteReader = ByteReader.new()
     if r.u32(src) != ID_MAGIC { return .None }
-    if r.u8(src) != ID_VERSION { return .None }
+    let ver: u8 = r.u8(src)
+    if ver != 1u8 && ver != ID_VERSION { return .None }
     let flags: u8 = r.u8(src)
     let d: JdtItemData = JdtItemData.default()
     d.enabled = (flags & 1u8) != 0u8
@@ -441,6 +488,39 @@ pub fn decode_item_data(src: [u8]) -> Option<JdtItemData> {
         }
         d.copied = c
     }
+    if ver >= 2u8 {
+        if (flags & 16u8) != 0u8 {
+            d.cap_type_hash = r.u64(src)
+            d.cap_name = r.str_bounded(src, 64u64)
+            d.cap_snbt = r.str_bounded(src, MAX_CAPTURED_SNBT_BYTES)
+        }
+        if (flags & 32u8) != 0u8 {
+            d.potion_hash = r.u64(src)
+            d.potion_effect_hash = r.u64(src)
+            d.potion_duration = clamp_i32(r.i32(src), -1i32, 0x7FFF_FFFFi32)
+            d.potion_amp = r.u8(src)
+            d.potion_name = r.str_bounded(src, 64u64)
+        }
+        if (flags & 64u8) != 0u8 {
+            let pn: u64 = r.u16(src).to_u64()
+            if r.bad || pn > 4096u64 || r.off + pn > src.len() { return .None }
+            let pv: Vec<u8> = Vec.with_capacity<u8>(pn)
+            let pi: u64 = 0u64
+            while pi < pn {
+                pv.push(src[r.off + pi])
+                pi += 1u64
+            }
+            r.off += pn
+            d.pg_fuel_mcp1 = move pv
+        }
+    }
+    if d.potion_mb == 0i32 {
+        d.potion_hash = 0u64
+        d.potion_effect_hash = 0u64
+        d.potion_duration = 0i32
+        d.potion_amp = 0u8
+        d.potion_name = "".clone()
+    }
     if r.bad { return .None }
     .Some(move d)
 }
@@ -496,16 +576,32 @@ pub fn build_item_mcp1_overlay(item_hash: u64, d: JdtItemData, cfg: JdtConfig) -
     } else if item_hash == jdt_hash("fluid_canister") {
         let bv: [u8; 8] = u64_le_bytes(clamp_i32(d.fluid_mb, 0i32, FLUID_CANISTER_MAX_MB).to_u64())
         let bm: [u8; 8] = u64_le_bytes(FLUID_CANISTER_MAX_MB.to_u64())
+        let bc: [u8; 8] = u64_le_bytes(((fluid_color_rgba(d.fluid_kind) >> 8u32) & 0x00FF_FFFFu32).to_u64())
         patch.set_key(COMP_KEY_BAR_VAL, bv)
         patch.set_key(COMP_KEY_BAR_MAX, bm)
+        patch.set_key(COMP_KEY_BAR_COL, bc)
     } else if item_hash == jdt_hash("potion_canister") {
         let bv: [u8; 8] = u64_le_bytes(clamp_i32(d.potion_mb, 0i32, POTION_CANISTER_MAX_MB).to_u64())
         let bm: [u8; 8] = u64_le_bytes(POTION_CANISTER_MAX_MB.to_u64())
+        let bc: [u8; 8] = u64_le_bytes((d.potion_rgb & 0x00FF_FFFFu32).to_u64())
         patch.set_key(COMP_KEY_BAR_VAL, bv)
         patch.set_key(COMP_KEY_BAR_MAX, bm)
+        patch.set_key(COMP_KEY_BAR_COL, bc)
     } else if item_hash == jdt_hash("totem_of_death_recall") {
         let bv: [u8; 8] = u64_le_bytes(if d.has_bound { 1u64 } else { 0u64 })
         patch.set_key(COMP_KEY_BAR_VAL, bv)
+    } else if item_hash == jdt_hash("creaturecatcher") {
+        let bv: [u8; 8] = u64_le_bytes(if d.cap_type_hash != 0u64 { 1u64 } else { 0u64 })
+        patch.set_key(COMP_KEY_BAR_VAL, bv)
+    }
+    if item_has_secondary_fluid_bar(item_hash) {
+        let max_fl: i32 = item_max_fluid(item_hash, cfg)
+        if max_fl > 0i32 {
+            let fv: [u8; 8] = u64_le_bytes(clamp_i32(d.fluid_mb, 0i32, max_fl).to_u64())
+            let fm: [u8; 8] = u64_le_bytes(max_fl.to_u64())
+            patch.set_key(COMP_KEY_BAR2_VAL, fv)
+            patch.set_key(COMP_KEY_BAR2_MAX, fm)
+        }
     }
     component.encode_patch_checked(patch)
 }
@@ -550,7 +646,23 @@ pub fn read_item_data_live(meta_id: u32) -> JdtItemData needs { marrow.WorldRead
     }
 }
 
-priv fn custom_model_snbt(item_hash: u64, d: JdtItemData) -> str {
+priv fn custom_model_snbt(item_hash: u64, d: JdtItemData, cfg: JdtConfig) -> str {
+    if item_hash == jdt_hash("fuel_canister") {
+        let min_t: i32 = if cfg.fuel_canister_min_ticks > 0i32 { cfg.fuel_canister_min_ticks } else { 200i32 }
+        if d.fuel_ticks >= min_t {
+            let mc: i32 = clamp_i32(d.fuel_mult_c, 100i32, 1600i32)
+            let w: i32 = mc / 100i32
+            let f: i32 = (mc % 100i32) / 10i32
+            return "{\"minecraft:cooking_fuel\":{burn_time:${min_t},speed_multiplier:${w}.${f}f}}"
+        }
+        return "{\"!minecraft:cooking_fuel\":{}}"
+    }
+    if item_hash == jdt_hash("creaturecatcher") {
+        if d.cap_type_hash != 0u64 {
+            return "{\"minecraft:custom_model_data\":{flags:[1b]},\"minecraft:max_stack_size\":1,\"minecraft:enchantment_glint_override\":true}"
+        }
+        return "{\"minecraft:custom_model_data\":{flags:[0b]},\"!minecraft:max_stack_size\":{},\"!minecraft:enchantment_glint_override\":{}}"
+    }
     if item_has_active_model(item_hash) {
         return if d.enabled {
             "{\"minecraft:custom_model_data\":{flags:[0b]}}"
@@ -584,11 +696,11 @@ pub fn intern_item_data_live(
     d: JdtItemData,
     cfg: JdtConfig,
 ) -> Option<u32> needs { marrow.WorldWrite } {
+    if base_meta_id == marrow.META_ID_INVALID { return .None }
     let .Some(overlay) = build_item_mcp1_overlay(item_hash, d, cfg) else { return .None }
-    let base: u32 = if base_meta_id == marrow.META_ID_INVALID { 0u32 } else { base_meta_id }
-    let mid: u32 = marrow.WorldWrite.component_merge(base, overlay.view_of())
+    let mid: u32 = marrow.WorldWrite.component_merge(base_meta_id, overlay.view_of())
     if mid == marrow.META_ID_INVALID { return .None }
-    let snbt: str = custom_model_snbt(item_hash, d)
+    let snbt: str = custom_model_snbt(item_hash, d, cfg)
     if !snbt.is_empty() {
         let mid2: u32 = marrow.WorldWrite.component_intern_snbt(mid, marrow.SNBT_ITEM_COMPONENTS, snbt)
         if mid2 != marrow.META_ID_INVALID {
@@ -606,11 +718,39 @@ pub fn save_item_to_player_slot(
     d: JdtItemData,
     cfg: JdtConfig,
 ) -> Option<JdtStack> needs { marrow.WorldWrite } {
-    if st.is_empty() { return .None }
+    if st.is_empty() || !st.is_valid() { return .None }
     let .Some(new_mid) = intern_item_data_live(st.item_hash, st.meta_id, d, cfg) else { return .None }
     let next: JdtStack = JdtStack { item_hash: st.item_hash, count: st.count, meta_id: new_mid }
     if !marrow.WorldWrite.set_player_slot(player_id, slot, stack_to_handle(next)) {
         return .None
     }
     .Some(next)
+}
+/// Ensures `d.pg_fuel.meta_id` is a valid live handle by re-interning `d.pg_fuel_mcp1` when present.
+pub fn resolve_pg_fuel_live(mut d: JdtItemData) -> bool needs { marrow.WorldWrite } {
+    if d.pg_fuel.is_empty() { return true }
+    if !d.pg_fuel_mcp1.is_empty() {
+        let mid: u32 = marrow.WorldWrite.component_merge(0u32, d.pg_fuel_mcp1.view_of())
+        if mid == marrow.META_ID_INVALID { return false }
+        d.pg_fuel.meta_id = mid
+    }
+    d.pg_fuel.is_valid()
+}
+
+/// Snapshots `d.pg_fuel`'s canonical `MCP1` bytes into `d.pg_fuel_mcp1` for reload-safe storage.
+pub fn snapshot_pg_fuel_mcp1(mut d: JdtItemData) needs { marrow.WorldRead } {
+    if d.pg_fuel.is_empty() || d.pg_fuel.meta_id == 0u32 || !d.pg_fuel.is_valid() {
+        d.pg_fuel_mcp1.clear()
+        return
+    }
+    match read_host_mcp1(d.pg_fuel.meta_id) {
+        .Some(raw) => {
+            if raw.len() <= 4096u64 {
+                d.pg_fuel_mcp1 = move raw
+            } else {
+                d.pg_fuel_mcp1.clear()
+            }
+        },
+        .None => d.pg_fuel_mcp1.clear(),
+    }
 }

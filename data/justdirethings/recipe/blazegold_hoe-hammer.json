@@ -1,0 +1,9 @@
+{
+  "type": "marrow:custom_smithing",
+  "id": "justdirethings:ability",
+  "base": "justdirethings:blazegold_hoe",
+  "addition": "justdirethings:upgrade_hammer",
+  "result": {
+    "id": "justdirethings:blazegold_hoe"
+  }
+}

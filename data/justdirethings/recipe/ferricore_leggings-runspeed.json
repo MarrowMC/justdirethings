@@ -1,0 +1,9 @@
+{
+  "type": "marrow:custom_smithing",
+  "id": "justdirethings:ability",
+  "base": "justdirethings:ferricore_leggings",
+  "addition": "justdirethings:upgrade_runspeed",
+  "result": {
+    "id": "justdirethings:ferricore_leggings"
+  }
+}
