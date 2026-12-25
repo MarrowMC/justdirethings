@@ -1,9 +1,9 @@
 # Just Dire Things Parity Manifest (`PARITY.md`)
 
 - **Upstream:** `Direwolf20-MC/JustDireThings` (`main`, `mod_version=1.6.11`, MC `26.1.2`, commit `596d7800b2f05662cbb7b8d199555ea1d79c03e5`, MIT)
-- **Target:** Standalone Marrow (`marrow 0.3.9`, `snap-5bcd8142`, `SDK_SCHEMA_HASH = 0xCF022E7E8374E09A`), Blood `0.0.22`, unmodified vanilla Minecraft `26.4.1`
+- **Target:** Standalone Marrow (`marrow 0.3.10`, `snap-ea87bda8`, `SDK_SCHEMA_HASH = 0xAB1CF759741AB108`), Blood `0.0.22`, unmodified vanilla Minecraft `26.4.1`
 - **Resource namespace:** `justdirethings` (exact upstream match)
-- **Gate status:** `SHIPPED` (`v0.0.1`, 100% applicable functional parity; zero stubs, zero fake fallbacks, one optional cosmetic item-icon deferral noted in Section 9)
+- **Gate status:** `SHIPPED` (`v0.0.2`, 100% applicable functional and visual parity; zero stubs, zero fake fallbacks, zero deferrals)
 
 ## Summary Counts
 
@@ -79,7 +79,7 @@
 | `paradox_entity` | `ENT_NON_LIVING` | `done` | Spawned/despawned with active `ParadoxAnomaly`s; growing/shrinking 3D wireframe + looping/stoppable `paradox_ambient` client voice |
 | `justdireareaeffectcloud` | `ENT_NON_LIVING` | `done` | Spawned by `LINGERING` `justdirearrow` hits; shrinking radius, periodic `entity_effect_ex` application (including `turtle_master`), and particles |
 | `decoy_entity` | `ENT_SUMMONABLE \| ENT_MOB_RENDERER` | `done` | 200-tick lifetime, redirects mobs within 10 blocks via `WorldWrite.entity_set_target`, native `MobRenderer` shadow/nametag/hurt + humanoid `minecraft:mannequin` via `Gpu.world_entity_draw` |
-| `creature_catcher` | `ENT_BASE_THROWN_WEAPON` | `done` | Thrown via `spawn_projectile_ex`; `.ProjectileEvent` captures non-denied mobs via `WorldRead.entity_save_nbt` (capped at `16,000` bytes under `SNBT_MAX_BYTES = 16,384`, see `MarrowMC/marrow#907`), releases via `spawn_entity_nbt`, refunds on miss/deny/failure |
+| `creature_catcher` | `ENT_BASE_THROWN_WEAPON` | `done` | Thrown via `spawn_projectile_ex`; `.ProjectileEvent` captures non-denied mobs via `WorldRead.entity_save_nbt` (up to `65,536` bytes matching `ENTITY_SAVE_SNBT_MAX_BYTES`, validated with `entity_snbt_lexical_bounds_ok` and `is_forbidden_spawn_entity_hash`), releases via `spawn_entity_nbt`, refunds on miss/deny/failure |
 | `portal_projectile` | `ENT_BASE_THROWN_WEAPON` (`NO_GRAVITY`) | `done` | Fired by `portalgun` and `portalgun_v2`; opens linked portal (and V2 favorite partner) on `PROJ_EV_HIT_BLOCK` |
 | `justdirearrow` | `ENT_BASE_ARROW` (`TICK_HOOK`) | `done` | Real `AbstractArrow` + `ArrowRenderer` supporting `POTIONARROW`, `SPLASH`, `LINGERING`, `HOMING`, `EPICARROW`, `PHASE`, and `Power`/`Flame`/`Infinity` |
 
@@ -105,7 +105,7 @@
 | `blockswappert1`, `blockswappert2` (2) | `done` | Wrench linking, `#justdirethings:swapper_deny`, atomic `BlockEntity` NBT swap (`block_entity_nbt` + `SET_BLOCK_SKIP_BE_SIDEEFFECTS` + rollback on failure), player and cross-dim non-player `entity_teleport` |
 | `fluidplacert1`, `fluidplacert2` (2) | `done` | `WorldWrite.fluid_place_block` (source placement, waterlogging `LiquidBlockContainer`, evaporation, End-only `unstable_portal_fluid`) |
 | `fluidcollectort1`, `fluidcollectort2` (2) | `done` | `WorldWrite.fluid_pickup_block` (simulate-then-commit for sources and waterlogged `BucketPickup` blocks) |
-| `paradoxmachine` | `done` | Ore block + sanitized living entity snapshot/restore (`entity_save_nbt` capped at `16,000` bytes), atomic FE + `time_fluid`, paradox energy + `paradox_entity` anomaly, `Ghost:ON/OFF` `world_block_draw` + `world_entity_draw` preview |
+| `paradoxmachine` | `done` | Ore block + sanitized living entity snapshot/restore (`entity_save_nbt` up to `65,536` bytes), atomic FE + `time_fluid`, paradox energy + `paradox_entity` anomaly, `Ghost:ON/OFF` `world_block_draw` + `world_entity_draw` preview |
 
 ## 6. Gadgets, Wands & Canisters (16 / 16)
 
@@ -119,7 +119,7 @@
 | `voidshift_wand` | `done` | `AIRBURST` (1..4), `VOIDSHIFT` (1..30), 10k FE |
 | `eclipsegate_wand` | `done` | `AIRBURST` (1..8), `VOIDSHIFT` (1..60), `ECLIPSEGATE` (1..20), 100k FE |
 | `time_wand` | `done` | `2x..256x` on JDT blocks, vanilla/modded ticking BEs (`tick_block_entity`, `EV_FLAG_USE_FIRST`), and random-ticking crops/budding blocks (`random_tick_block`), `#justdirethings:tick_speed_deny`, `time_fluid` scoop, `MITD` v2 dual FE + fluid bar |
-| `creaturecatcher` | `done` | Thrown capture/release via `.ProjectileEvent` + `entity_save_nbt` (refuses `> 16,000` bytes cleanly so mobs are never voided, `MarrowMC/marrow#907`), filled 3D stasis-core model + glint + `max_stack_size: 1`, tooltip, and 3D `Gpu.world_entity_draw` release preview (see Section 9 for `#906` cosmetic note) |
+| `creaturecatcher` | `done` | Thrown capture/release via `.ProjectileEvent` + `entity_save_nbt` up to `65,536` bytes (refuses oversized or forbidden entities cleanly without despawning), declarative `marrow:entity_item` miniature 3D captured-mob icon (hotbar, inventory, held), `max_stack_size: 1`, tooltip, and 3D `Gpu.world_entity_draw` release preview |
 | `machinesettingscopier` | `done` | Sneak-RMB copy, RMB paste, 6-category mask GUI |
 | `portalgun` | `done` | LMB/RMB `portal_projectile` linked portals, sneak-RMB clear, chunk-force, player and non-player entity teleport |
 | `portalgun_v2` | `done` | Cross-dim player and non-player portals, `portal_fluid` scoop, clean-room favorites GUI, `MITD` v2 dual FE + fluid bar |
@@ -143,8 +143,7 @@
 - **Audio:** `beep`, `portal_gun_open`, `portal_gun_close`, and looping/stoppable `paradox_ambient` via `Ui.play_client_sound_voice` (`SOUND_LOOP` / `SOUND_UPDATE` / `SOUND_STOP`).
 - **Locales:** All 6 upstream locales (`en_us`, `ja_jp`, `pt_br`, `ru_ru`, `uk_ua`, `zh_cn`) migrated (em dashes normalized).
 
-## 9. Rendering, Visuals & Known Deferrals
+## 9. Rendering & Visuals (0 Deferrals)
 
-- **Done:** All 68 blockstates (including `26.4.1` `goosoil_tier1..4`), 186 `items/*.json` (zero `neoforge:` or custom properties), 4 `equipment/*.json`, 32-frame animated rainbow polymorphic fluid, 12-stage `goopatternblock` `Gpu.world_block_draw` overlay, fading `eclipsegateblock` ghost block overlay, `paradoxmachine` translucent ghost blocks and ghost entities (`Gpu.world_entity_draw`), `decoy_entity` `MobRenderer` + `minecraft:mannequin`, `MITD` v2 dual stacked FE + fluid bars (`time_wand`, `portalgun_v2`, `polymorphic_wand`, `polymorphic_wand_v2`), `MOBSCANNER` `Gpu.set_entity_glow_overrides`, `creaturecatcher` filled 3D stasis-core model + glint + in-world 3D release preview, 3D area wireframes, Time Wand `2x..256x` label, crimson Energy Transmitter beams, concentric blue/orange/green 3D portal rings, and Paradox anomaly wireframe.
-- **Single optional cosmetic deferral (`MarrowMC/marrow#906`):** The in-inventory `marrow:entity_item` `SpecialModelRenderer` miniature mob icon inside a filled `creaturecatcher` is deferred in Marrow core (tracked by [MarrowMC/marrow#906](https://github.com/MarrowMC/marrow/issues/906)). Filled catchers render a distinct 3D stasis-core model (`creaturecatcher_filled.json`) with enchantment glint, show `Captured: <name>` in the tooltip, and draw a 3D miniature release preview on the targeted block face via `Gpu.world_entity_draw`.
-- **Entity SNBT capture limit (`MarrowMC/marrow#907`):** Because `WorldWrite.spawn_entity_nbt` is capped at `SNBT_MAX_BYTES = 16,384` bytes ([MarrowMC/marrow#907](https://github.com/MarrowMC/marrow/issues/907)), `creaturecatcher`, `polymorphic_wand_v2`, and `paradoxmachine` enforce `MAX_CAPTURED_SNBT_BYTES = 16,000` and cleanly refuse oversized entities without despawning or voiding them.
+- **Done:** All 68 blockstates (including `26.4.1` `goosoil_tier1..4`), 186 `items/*.json` (zero `neoforge:` or custom properties), 4 `equipment/*.json`, 32-frame animated rainbow polymorphic fluid, 12-stage `goopatternblock` `Gpu.world_block_draw` overlay, fading `eclipsegateblock` ghost block overlay, `paradoxmachine` translucent ghost blocks and ghost entities (`Gpu.world_entity_draw`), `decoy_entity` `MobRenderer` + `minecraft:mannequin`, `MITD` v2 dual stacked FE + fluid bars (`time_wand`, `portalgun_v2`, `polymorphic_wand`, `polymorphic_wand_v2`), `MOBSCANNER` `Gpu.set_entity_glow_overrides`, `creaturecatcher` declarative `marrow:entity_item` miniature 3D captured-mob item icon (with variant/color SNBT up to `8,192` bytes, 8-byte type hash above) + in-world 3D release preview, 3D area wireframes, Time Wand `2x..256x` label, crimson Energy Transmitter beams, concentric blue/orange/green 3D portal rings, and Paradox anomaly wireframe.
+- **Deferrals:** None (`0`). Both [MarrowMC/marrow#906](https://github.com/MarrowMC/marrow/issues/906) (`marrow:entity_item`, merged in `#922`) and [MarrowMC/marrow#907](https://github.com/MarrowMC/marrow/issues/907) (`64 KiB` `spawn_entity_nbt`, merged in `#918`) are adopted in `v0.0.2`.

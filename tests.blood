@@ -770,3 +770,89 @@ test "test_simhost_portbus_rejects_invalid_meta_and_portal_hit" {
         assert w.portal_projs.is_empty()
     }
 }
+
+priv fn make_padded_snbt(target_len: u64) -> str {
+    let prefix: str = "{id:\"minecraft:sheep\",Color:14b,pad:\""
+    let suffix: str = "\"}"
+    let b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(target_len)
+    let i: u64 = 0u64
+    while i < prefix.len() { b.push_byte(prefix.byte(i)); i += 1u64 }
+    let pad_n: u64 = if target_len > prefix.len() + suffix.len() { target_len - prefix.len() - suffix.len() } else { 0u64 }
+    let p: u64 = 0u64
+    while p < pad_n { b.push_byte(97u8); p += 1u64 }
+    i = 0u64
+    while i < suffix.len() { b.push_byte(suffix.byte(i)); i += 1u64 }
+    let v: Vec<u8> = std.bytes.Bytes.into_vec(move b)
+    std.text.from_utf8_slice(v.view_of()) ?? "{}"
+}
+
+test "test_entity_preview_mcp1_and_64k_snbt_roundtrip" {
+    assert MAX_CAPTURED_SNBT_BYTES == marrow.ENTITY_SAVE_SNBT_MAX_BYTES
+    assert MAX_CAPTURED_SNBT_BYTES == 65_536u64
+    let cfg: JdtConfig = JdtConfig.default()
+    let cc_h: u64 = jdt_hash("creaturecatcher")
+    let sheep_h: u64 = full_hash("minecraft:sheep")
+
+    // Empty catcher omits marrow:entity_preview.
+    let de: JdtItemData = JdtItemData.default()
+    let .Some(ove) = build_item_mcp1_overlay(cc_h, de, cfg) else { assert false; return }
+    let .Some(pe) = component.decode_patch(ove.view_of()) else { assert false; return }
+    assert pe.get_payload(COMP_KEY_ENTITY_PREVIEW).is_none()
+
+    // Small captured red sheep embeds full UTF-8 SNBT so variants/colors render in marrow:entity_item.
+    let ds: JdtItemData = JdtItemData.default()
+    ds.cap_type_hash = sheep_h
+    ds.cap_name = "Ruby".clone()
+    ds.cap_snbt = "{Color:14b,id:\"minecraft:sheep\"}".clone()
+    let .Some(ovs) = build_item_mcp1_overlay(cc_h, ds, cfg) else { assert false; return }
+    let .Some(ps) = component.decode_patch(ovs.view_of()) else { assert false; return }
+    let .Some(prev_s) = ps.get_payload(COMP_KEY_ENTITY_PREVIEW) else { assert false; return }
+    assert prev_s.len() == ds.cap_snbt.len()
+    assert prev_s[0u64] == 123u8 && prev_s[prev_s.len() - 1u64] == 125u8
+
+    // Exact 65,536-byte (64 KiB) SNBT roundtrips without u16 truncation in JdtItemData v3 and JdtWorld v3,
+    // and marrow:entity_preview stays a compact 8-byte LE type_hash.
+    let big64: str = make_padded_snbt(65_536u64)
+    assert big64.len() == 65_536u64
+    let db: JdtItemData = JdtItemData.default()
+    db.cap_type_hash = sheep_h
+    db.cap_name = "Big".clone()
+    db.cap_snbt = big64.clone()
+    let enc: Vec<u8> = encode_item_data(db)
+    let .Some(db2) = decode_item_data(enc.view_of()) else { assert false; return }
+    assert db2.cap_snbt.len() == 65_536u64
+    assert db2.cap_snbt == big64
+
+    let .Some(ovb) = build_item_mcp1_overlay(cc_h, db, cfg) else { assert false; return }
+    let .Some(pb) = component.decode_patch(ovb.view_of()) else { assert false; return }
+    let .Some(prev_b) = pb.get_payload(COMP_KEY_ENTITY_PREVIEW) else { assert false; return }
+    assert prev_b.len() == 8u64
+    assert wire.get_u64_le(prev_b, 0u64) == sheep_h
+
+    let w: JdtWorld = JdtWorld.new()
+    let pm: MachineNode = MachineNode.new(BlockCoord.new(0i32, 0i32, 64i32, 0i32), .ParadoxMachine, DIR_NORTH, 0u64, 0u64)
+    pm.paradox_entities.push(ParadoxEntityEntry { type_hash: sheep_h, dx_m: 0i32, dy_m: 0i32, dz_m: -1000i32, yaw_d: 0i32, snbt: big64.clone() })
+    w.machines.push(move pm)
+    let wb: Vec<u8> = encode_world(w)
+    let .Some(w2) = decode_world(wb.view_of()) else { assert false; return }
+    assert w2.machines[0u64].paradox_entities[0u64].snbt.len() == 65_536u64
+
+    // SimHost read_entity_snbt_bounded accepts 20 KiB and exact 64 KiB, rejects 64 KiB + 1.
+    let sim = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    let m20: ai.EntityId = live_entity_id(101u32)
+    let m64: ai.EntityId = live_entity_id(102u32)
+    let m65: ai.EntityId = live_entity_id(103u32)
+    marrow.sim_set_entity_nbt(sim, m20, make_padded_snbt(20_480u64))
+    marrow.sim_set_entity_nbt(sim, m64, big64)
+    marrow.sim_set_entity_nbt(sim, m65, make_padded_snbt(65_537u64))
+    provide { marrow.SimHost(sim) } {
+        let .Some(s20) = read_entity_snbt_bounded(m20, 0u32) else { assert false; return }
+        assert s20.len() == 20_480u64
+        let .Some(s64) = read_entity_snbt_bounded(m64, 0u32) else { assert false; return }
+        assert s64.len() == 65_536u64
+        assert read_entity_snbt_bounded(m65, 0u32).is_none()
+        assert is_creature_catcher_denied(full_hash("minecraft:command_block_minecart"))
+        assert is_creature_catcher_denied(full_hash("minecraft:spawner_minecart"))
+    }
+}

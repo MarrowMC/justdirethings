@@ -1,15 +1,30 @@
 {
   "model": {
-    "type": "minecraft:condition",
-    "property": "minecraft:custom_model_data",
-    "index": 0,
-    "on_false": {
-      "type": "minecraft:model",
-      "model": "justdirethings:item/creaturecatcher_base"
-    },
-    "on_true": {
-      "type": "minecraft:model",
-      "model": "justdirethings:item/creaturecatcher_filled"
-    }
+    "type": "minecraft:composite",
+    "models": [
+      {
+        "type": "minecraft:model",
+        "model": "justdirethings:item/creaturecatcher_base"
+      },
+      {
+        "type": "minecraft:special",
+        "base": "justdirethings:item/creaturecatcher_base",
+        "model": {
+          "type": "marrow:entity_item",
+          "entity_key": "marrow:entity_preview",
+          "scale": 0.54,
+          "offset": [
+            0,
+            -0.02,
+            0
+          ],
+          "rotation": [
+            0,
+            150,
+            0
+          ]
+        }
+      }
+    ]
   }
 }

@@ -6,7 +6,7 @@ namespace justdirethings
 /// Save blob magic (`"JDT1"` little-endian).
 pub const SAVE_MAGIC: u32 = 0x3154_444Au32
 /// Save blob format version.
-pub const SAVE_VERSION: u16 = 2u16
+pub const SAVE_VERSION: u16 = 3u16
 /// Upper bound on persisted nodes per category (fail-closed against corrupt blobs).
 pub const MAX_SAVED_NODES: u32 = 65536u32
 /// Upper bound on Paradox Machine snapshotted blocks per machine.
@@ -160,6 +160,25 @@ pub fn ByteReader.str_bounded(mut r: ByteReader, src: [u8], max_len: u64) -> str
     }
 }
 
+/// Reads a `u32`-length-prefixed UTF-8 string bounded by `max_len` (supports full 64 KiB entity SNBT).
+pub fn ByteReader.str_bounded32(mut r: ByteReader, src: [u8], max_len: u64) -> str {
+    let n: u64 = r.u32(src).to_u64()
+    if r.bad || n > max_len || n > src.len() - r.off {
+        r.bad = true
+        return ""
+    }
+    let sl: [u8] = src[r.off..(r.off + n)]
+    r.off += n
+    let opt: Option<str> = try { .Some(std.text.from_utf8_slice(sl)?) } catch { std.Malformed { .. } => .None }
+    match opt {
+        .Some(s) => s,
+        .None => {
+            r.bad = true
+            ""
+        },
+    }
+}
+
 /// Writes a little-endian `i32` into `b`.
 pub fn bw_i32(mut b: std.bytes.Bytes, v: i32) {
     let tmp: [u8; 4] = [0u8; 4]
@@ -198,6 +217,17 @@ pub fn bw_str(mut b: std.bytes.Bytes, s: str, max_len: u64) {
     let cap: u64 = if max_len > 65535u64 { 65535u64 } else { max_len }
     let n: u64 = if s.len() > cap { s.floor_char_boundary(cap) } else { s.len() }
     b.push_u16_le(n.to_u16())
+    let i: u64 = 0u64
+    while i < n {
+        b.push_byte(s.byte(i))
+        i += 1u64
+    }
+}
+
+/// Writes a `u32`-length-prefixed UTF-8 string (clamped to `max_len` on a char boundary).
+pub fn bw_str32(mut b: std.bytes.Bytes, s: str, max_len: u64) {
+    let n: u64 = if s.len() > max_len { s.floor_char_boundary(max_len) } else { s.len() }
+    b.push_u32_le(n.to_u32())
     let i: u64 = 0u64
     while i < n {
         b.push_byte(s.byte(i))
@@ -1236,9 +1266,9 @@ pub fn encode_machine_ex(mut b: std.bytes.Bytes, m: MachineNode, include_snbt: b
         bw_i32(mut b, m.paradox_entities[ei].dz_m)
         bw_i32(mut b, m.paradox_entities[ei].yaw_d)
         if include_snbt {
-            bw_str(mut b, m.paradox_entities[ei].snbt, MAX_CAPTURED_SNBT_BYTES)
+            bw_str32(mut b, m.paradox_entities[ei].snbt, MAX_CAPTURED_SNBT_BYTES)
         } else {
-            b.push_u16_le(0u16)
+            b.push_u32_le(0u32)
         }
         ei += 1u64
     }
@@ -1246,6 +1276,11 @@ pub fn encode_machine_ex(mut b: std.bytes.Bytes, m: MachineNode, include_snbt: b
 
 /// Decodes one `MachineNode` from `r`, returning `.None` on any invalid or truncated field.
 pub fn decode_machine(mut r: ByteReader, src: [u8]) -> Option<MachineNode> {
+    decode_machine_v(mut r, src, SAVE_VERSION)
+}
+
+/// Decodes one `MachineNode` for save format version `ver` (`2` or `3`).
+pub fn decode_machine_v(mut r: ByteReader, src: [u8], ver: u16) -> Option<MachineNode> {
     let pos: BlockCoord = r.coord(src)
     let .Some(kind) = machine_from_u8(r.u8(src)) else {
         r.bad = true
@@ -1367,7 +1402,7 @@ pub fn decode_machine(mut r: ByteReader, src: [u8]) -> Option<MachineNode> {
         let dy_m: i32 = r.i32(src)
         let dz_m: i32 = r.i32(src)
         let yaw_d: i32 = r.i32(src)
-        let snbt: str = r.str_bounded(src, MAX_CAPTURED_SNBT_BYTES)
+        let snbt: str = if ver >= 3u16 { r.str_bounded32(src, MAX_CAPTURED_SNBT_BYTES) } else { r.str_bounded(src, 65535u64) }
         if r.bad { return .None }
         if th != 0u64 {
             m.paradox_entities.push(ParadoxEntityEntry { type_hash: th, dx_m, dy_m, dz_m, yaw_d, snbt: move snbt })
@@ -1382,7 +1417,8 @@ pub fn decode_machine(mut r: ByteReader, src: [u8]) -> Option<MachineNode> {
 pub fn decode_world(src: [u8]) -> Option<JdtWorld> {
     let r: ByteReader = ByteReader.new()
     if r.u32(src) != SAVE_MAGIC { return .None }
-    if r.u16(src) != SAVE_VERSION { return .None }
+    let ver: u16 = r.u16(src)
+    if ver != 2u16 && ver != SAVE_VERSION { return .None }
     let w: JdtWorld = JdtWorld.new()
     let ng: u64 = r.u64(src)
     w.next_gun_id = if ng == 0u64 { 1u64 } else { ng }
@@ -1411,7 +1447,7 @@ pub fn decode_world(src: [u8]) -> Option<JdtWorld> {
     if r.bad || mc > MAX_SAVED_NODES { return .None }
     let mi: u32 = 0u32
     while mi < mc {
-        let .Some(m) = decode_machine(mut r, src) else { return .None }
+        let .Some(m) = decode_machine_v(mut r, src, ver) else { return .None }
         w.machines.push(move m)
         mi += 1u32
     }

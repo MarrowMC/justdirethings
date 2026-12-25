@@ -664,7 +664,6 @@ pub fn register_content(mut pack: content.ContentPackBuilder) {
     set_fluid_bar2(mut pack, "time_wand", 8000u64, 0x0033_FF66u32)
 
     add_plain(mut pack, "creaturecatcher", 64u16, content.ITEM_CONSUME_USE_CLIENT)
-    let _ = pack.set_item_bar(JDT_NS, "creaturecatcher", COMP_KEY_BAR_VAL, "", 1u32, content.BAR_VIS_NONE, content.BAR_COLOR_FIXED_RGB, 0u32, content.BAR_FLAG_FOIL_WHEN_POSITIVE)
     add_plain(mut pack, "machinesettingscopier", 1u16, use_first)
 
     pack.add_item_in_tab(JDT_NS, "portalgun", mk_item(1u16, 0u32, content.ITEM_PLAIN, 0.0f32, 0.0f32, 0.0f32, 0u8, 0u16, 100000u64, use_fl | content.ITEM_NO_CREATIVE_BREAK), JDT_NS, JDT_TAB_PATH)
