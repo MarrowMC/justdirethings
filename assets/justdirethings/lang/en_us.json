@@ -494,5 +494,21 @@
   "itemGroup.justdirethings": "Just Dire Things",
   "key.justdirethings.toggle_tool": "Toggle Tool Abilities",
   "key.justdirethings.tool_ui": "Open Tool Settings UI",
-  "block.justdirethings.goopatternblock": "Goo Pattern"
+  "block.justdirethings.goopatternblock": "Goo Pattern",
+  "justdirethings.smithing.ferricore.applies_to": "Iron Equipment",
+  "justdirethings.smithing.ferricore.ingredients": "Ferricore Ingot",
+  "justdirethings.smithing.ferricore.base_desc": "Add Iron Equipment",
+  "justdirethings.smithing.ferricore.add_desc": "Add Ferricore Ingot",
+  "justdirethings.smithing.blazegold.applies_to": "Ferricore Equipment",
+  "justdirethings.smithing.blazegold.ingredients": "Blazegold Ingot",
+  "justdirethings.smithing.blazegold.base_desc": "Add Ferricore Equipment",
+  "justdirethings.smithing.blazegold.add_desc": "Add Blazegold Ingot",
+  "justdirethings.smithing.celestigem.applies_to": "Blazegold Equipment",
+  "justdirethings.smithing.celestigem.ingredients": "Celestigem",
+  "justdirethings.smithing.celestigem.base_desc": "Add Blazegold Equipment",
+  "justdirethings.smithing.celestigem.add_desc": "Add Celestigem",
+  "justdirethings.smithing.eclipsealloy.applies_to": "Celestigem Equipment",
+  "justdirethings.smithing.eclipsealloy.ingredients": "Eclipse Alloy Ingot",
+  "justdirethings.smithing.eclipsealloy.base_desc": "Add Celestigem Equipment",
+  "justdirethings.smithing.eclipsealloy.add_desc": "Add Eclipse Alloy Ingot"
 }

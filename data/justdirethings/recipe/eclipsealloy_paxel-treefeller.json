@@ -1,0 +1,9 @@
+{
+  "type": "marrow:custom_smithing",
+  "id": "justdirethings:ability",
+  "base": "justdirethings:eclipsealloy_paxel",
+  "addition": "justdirethings:upgrade_treefeller",
+  "result": {
+    "id": "justdirethings:eclipsealloy_paxel"
+  }
+}

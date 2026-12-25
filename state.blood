@@ -6,11 +6,27 @@ namespace justdirethings
 /// Save blob magic (`"JDT1"` little-endian).
 pub const SAVE_MAGIC: u32 = 0x3154_444Au32
 /// Save blob format version.
-pub const SAVE_VERSION: u16 = 1u16
+pub const SAVE_VERSION: u16 = 2u16
 /// Upper bound on persisted nodes per category (fail-closed against corrupt blobs).
 pub const MAX_SAVED_NODES: u32 = 65536u32
 /// Upper bound on Paradox Machine snapshotted blocks per machine.
 pub const MAX_PARADOX_SNAPSHOT: u64 = 1331u64
+/// Upper bound on Paradox Machine snapshotted entities per machine.
+pub const MAX_PARADOX_ENTITIES: u64 = 32u64
+/// Upper bound on persisted pending-retry item drops.
+pub const MAX_PENDING_DROPS: u32 = 4096u32
+/// Active arrow ability flag: `POTIONARROW`.
+pub const ARROW_FL_POTION: u8 = 1u8 << 0u8
+/// Active arrow ability flag: `SPLASH`.
+pub const ARROW_FL_SPLASH: u8 = 1u8 << 1u8
+/// Active arrow ability flag: `LINGERING`.
+pub const ARROW_FL_LINGERING: u8 = 1u8 << 2u8
+/// Active arrow ability flag: `HOMING`.
+pub const ARROW_FL_HOMING: u8 = 1u8 << 3u8
+/// Active arrow ability flag: `EPICARROW`.
+pub const ARROW_FL_EPIC: u8 = 1u8 << 4u8
+/// Active arrow ability flag: `PHASE`.
+pub const ARROW_FL_PHASE: u8 = 1u8 << 5u8
 
 /// Bounded little-endian byte reader (never traps on truncated input).
 @derive(Copy)
@@ -118,7 +134,11 @@ pub fn ByteReader.stack(mut r: ByteReader, src: [u8]) -> JdtStack {
     let cnt: u32 = r.u32(src)
     let mid: u32 = r.u32(src)
     if ih == 0u64 || cnt == 0u32 { return JdtStack.empty() }
-    JdtStack { item_hash: ih, count: cnt, meta_id: if mid == 0xFFFF_FFFFu32 { 0u32 } else { mid } }
+    if mid == 0xFFFF_FFFFu32 {
+        r.bad = true
+        return JdtStack.empty()
+    }
+    JdtStack { item_hash: ih, count: cnt, meta_id: mid }
 }
 
 /// Reads a `u16`-length-prefixed UTF-8 string bounded by `max_len`.
@@ -290,6 +310,22 @@ pub struct ParadoxBlockEntry {
     pub state_name: str
 }
 
+/// One snapshotted entity inside a `ParadoxMachine` (sanitized, no UUID/pos/inventory/effects).
+pub struct ParadoxEntityEntry {
+    /// Entity type registry key hash.
+    pub type_hash: u64
+    /// Relative X offset from machine origin in milli-blocks.
+    pub dx_m: i32
+    /// Relative Y offset from machine origin in milli-blocks.
+    pub dy_m: i32
+    /// Relative Z offset from machine origin in milli-blocks.
+    pub dz_m: i32
+    /// Yaw in tenths of a degree.
+    pub yaw_d: i32
+    /// Sanitized SNBT payload (empty on S2C GUI sync to keep packets compact).
+    pub snbt: str
+}
+
 /// One placed JDT machine instance (covers all 24 `MachineKind`s).
 pub struct MachineNode {
     /// World coordinate.
@@ -390,6 +426,8 @@ pub struct MachineNode {
     pub paradox_render: bool
     /// `ParadoxMachine` snapshotted blocks.
     pub paradox_snap: Vec<ParadoxBlockEntry>
+    /// `ParadoxMachine` snapshotted entities.
+    pub paradox_entities: Vec<ParadoxEntityEntry>
     /// Rotating cursor index for area scans (fair round-robin).
     pub scan_cursor: u32
     /// Whether `BlockBreakerT1` `active` blockstate is currently true.
@@ -422,6 +460,8 @@ pub fn MachineNode.new(pos: BlockCoord, kind: MachineKind, facing: u8, owner_hi:
         AreaData { rx: 2i32, ry: 2i32, rz: 2i32, ox: dir_dx(opp), oy: dir_dy(opp), oz: dir_dz(opp), render_area: false }
     } else if kind == .EnergyTransmitter {
         AreaData { rx: 4i32, ry: 4i32, rz: 4i32, ox: 0i32, oy: 0i32, oz: 0i32, render_area: false }
+    } else if kind == .ParadoxMachine {
+        AreaData { rx: 1i32, ry: 1i32, rz: 1i32, ox: dir_dx(f) * 2i32, oy: 0i32, oz: dir_dz(f) * 2i32, render_area: false }
     } else {
         AreaData.default_for(f, 0i32)
     }
@@ -473,8 +513,9 @@ pub fn MachineNode.new(pos: BlockCoord, kind: MachineKind, facing: u8, owner_hi:
         ih_flags: 4u8,
         paradox_energy_c: 0i32,
         paradox_run_ticks: 0i32,
-        paradox_render: false,
+        paradox_render: true,
         paradox_snap: Vec.new<ParadoxBlockEntry>(),
+        paradox_entities: Vec.new<ParadoxEntityEntry>(),
         scan_cursor: 0u32,
         active_state: false,
     }
@@ -630,7 +671,141 @@ pub struct ScanHighlight {
     pub until_tick: u64
 }
 
-/// Complete authoritative JDT world state.
+/// Persisted item drop queued for retry when `drop_item_ex` fails on a committed action.
+@derive(Copy, Eq)
+pub struct PendingDrop {
+    /// Target block coordinate.
+    pub pos: BlockCoord
+    /// Exact item stack (including `meta_id`).
+    pub stack: JdtStack
+}
+
+/// Active `decoy_entity` spawned by `AB_DECOY` (transient, 200 ticks).
+@derive(Copy, Eq)
+pub struct DecoyNode {
+    /// Live `justdirethings:decoy_entity` handle.
+    pub entity: ai.EntityId
+    /// Owning player ID.
+    pub owner_pid: u32
+    /// Dimension ID.
+    pub dim: i32
+    /// World X in milli-blocks.
+    pub x_m: i64
+    /// World Y in milli-blocks.
+    pub y_m: i64
+    /// World Z in milli-blocks.
+    pub z_m: i64
+    /// Facing yaw in tenths of a degree.
+    pub yaw_d: i32
+    /// Remaining lifetime in ticks.
+    pub ticks_left: u32
+}
+
+/// Active `AB_NOAI` override cleared automatically on expiry.
+@derive(Copy, Eq)
+pub struct NoAiNode {
+    /// Frozen mob handle.
+    pub entity: ai.EntityId
+    /// Server tick when `ENT_CTRL_NO_AI` is cleared.
+    pub until_tick: u64
+}
+
+/// Active `justdireareaeffectcloud` spawned by a `LINGERING` arrow.
+@derive(Copy, Eq)
+pub struct AreaCloudNode {
+    /// Live `justdirethings:justdireareaeffectcloud` handle.
+    pub entity: ai.EntityId
+    /// Owning player ID.
+    pub owner_pid: u32
+    /// Dimension ID.
+    pub dim: i32
+    /// Center X.
+    pub x: f64
+    /// Center Y.
+    pub y: f64
+    /// Center Z.
+    pub z: f64
+    /// Current radius in blocks.
+    pub radius: f32
+    /// Canonical potion hash (for multi-effect potions like `turtle_master`).
+    pub potion_hash: u64
+    /// Primary `MobEffect` hash.
+    pub effect_hash: u64
+    /// Base duration in ticks.
+    pub duration: i32
+    /// Zero-based amplifier.
+    pub amp: u8
+    /// Remaining lifetime in ticks.
+    pub ticks_left: u32
+}
+
+/// Active `justdirearrow` carrying JDT bow ability state.
+@derive(Copy, Eq)
+pub struct ActiveArrow {
+    /// Live projectile entity ID bits.
+    pub entity_bits: u64
+    /// Shooter player ID.
+    pub owner_pid: u32
+    /// `ARROW_FL_*` bitmask.
+    pub flags: u8
+    /// Canonical potion hash.
+    pub potion_hash: u64
+    /// Primary `MobEffect` hash.
+    pub effect_hash: u64
+    /// Primary effect duration in ticks.
+    pub duration: i32
+    /// Zero-based amplifier.
+    pub amp: u8
+    /// Initial launch velocity X.
+    pub init_vx: f64
+    /// Initial launch velocity Y.
+    pub init_vy: f64
+    /// Initial launch velocity Z.
+    pub init_vz: f64
+    /// Server tick spawned (for expiry pruning).
+    pub born_tick: u64
+}
+
+/// In-flight `portal_projectile` awaiting `PROJ_EV_HIT_BLOCK`.
+@derive(Copy, Eq)
+pub struct ActivePortalProj {
+    /// Live projectile entity ID bits.
+    pub entity_bits: u64
+    /// Owning portal gun ID.
+    pub gun_id: u64
+    /// Primary (blue/green) vs secondary (orange/green).
+    pub is_primary: bool
+    /// True for Portal Gun V2.
+    pub is_v2: bool
+    /// Whether a V2 favorite partner should also open.
+    pub has_fav: bool
+    /// V2 favorite coordinate.
+    pub fav_pos: BlockCoord
+    /// V2 favorite facing.
+    pub fav_facing: u8
+    /// Server tick spawned (for expiry pruning).
+    pub born_tick: u64
+}
+
+/// Client-side `MOBSCANNER` entity glow override entry.
+@derive(Copy, Eq)
+pub struct GlowEntry {
+    /// Entity ID bits.
+    pub entity_bits: u64
+    /// Expiry server tick.
+    pub until_tick: u64
+}
+
+/// Non-player entity portal cooldown entry.
+@derive(Copy, Eq)
+pub struct EntityPortalCd {
+    /// Entity ID bits.
+    pub entity_bits: u64
+    /// Expiry server tick.
+    pub until_tick: u64
+}
+
+/// Authoritative world state for Just Dire Things.
 pub struct JdtWorld {
     /// Placed goo blocks.
     pub goos: Vec<GooNode>
@@ -654,6 +829,26 @@ pub struct JdtWorld {
     pub beams: Vec<EnergyBeamFx>
     /// Transient scanner highlights (not persisted).
     pub highlights: Vec<ScanHighlight>
+    /// Persisted pending-retry item drops (fault-safe conservation).
+    pub pending_drops: Vec<PendingDrop>
+    /// Transient non-player entity portal cooldowns.
+    pub entity_portal_cds: Vec<EntityPortalCd>
+    /// Transient active `decoy_entity` instances.
+    pub decoys: Vec<DecoyNode>
+    /// Transient active `AB_NOAI` mob freezes.
+    pub no_ai: Vec<NoAiNode>
+    /// Transient active `justdireareaeffectcloud` instances.
+    pub clouds: Vec<AreaCloudNode>
+    /// Transient active `justdirearrow` metadata.
+    pub arrows: Vec<ActiveArrow>
+    /// Transient in-flight `portal_projectile` metadata.
+    pub portal_projs: Vec<ActivePortalProj>
+    /// Transient `MOBSCANNER` glow overrides.
+    pub glows: Vec<GlowEntry>
+    /// Transient marker entity handles for `time_wand_entity` keyed by position.
+    pub accel_entities: Vec<(BlockCoord, u64)>
+    /// Transient marker entity handles for `paradox_entity` keyed by position.
+    pub anomaly_entities: Vec<(BlockCoord, u64)>
     /// Monotonic counter for assigning unique Portal Gun IDs.
     pub next_gun_id: u64
     /// PRNG state.
@@ -674,6 +869,16 @@ pub fn JdtWorld.new() -> JdtWorld {
         portal_cds: Vec.new<PortalCooldown>(),
         beams: Vec.new<EnergyBeamFx>(),
         highlights: Vec.new<ScanHighlight>(),
+        pending_drops: Vec.new<PendingDrop>(),
+        entity_portal_cds: Vec.new<EntityPortalCd>(),
+        decoys: Vec.new<DecoyNode>(),
+        no_ai: Vec.new<NoAiNode>(),
+        clouds: Vec.new<AreaCloudNode>(),
+        arrows: Vec.new<ActiveArrow>(),
+        portal_projs: Vec.new<ActivePortalProj>(),
+        glows: Vec.new<GlowEntry>(),
+        accel_entities: Vec.new<(BlockCoord, u64)>(),
+        anomaly_entities: Vec.new<(BlockCoord, u64)>(),
         next_gun_id: 1u64,
         rng: 0x4A44_5431_2026_1225u64,
     }
@@ -799,6 +1004,7 @@ pub fn apply_slot_click(slot: JdtStack, carried: JdtStack, button: u8, max_stack
 
 /// Inserts up to `amount` of `(item_hash, meta_id)` into `slots`, returning moved count.
 pub fn slots_insert(mut slots: Vec<JdtStack>, item_hash: u64, meta_id: u32, amount: i64, max_stack: u32, simulate: bool) -> i64 {
+    if item_hash == 0u64 || meta_id == 0xFFFF_FFFFu32 || amount <= 0i64 || max_stack == 0u32 { return 0i64 }
     if item_hash == 0u64 || amount <= 0i64 || max_stack == 0u32 { return 0i64 }
     let left: i64 = amount
     let ms: i64 = max_stack.to_i64()
@@ -912,11 +1118,37 @@ pub fn encode_world(w: JdtWorld) -> Vec<u8> {
         bw_i32(mut b, pr.z)
         ri += 1u64
     }
+    // 8. Pending drops (fault-safe conservation)
+    let pdn: u64 = if w.pending_drops.len() > MAX_PENDING_DROPS.to_u64() { MAX_PENDING_DROPS.to_u64() } else { w.pending_drops.len() }
+    b.push_u32_le(pdn.to_u32())
+    let pdi: u64 = 0u64
+    while pdi < pdn {
+        bw_coord(mut b, w.pending_drops[pdi].pos)
+        bw_stack(mut b, w.pending_drops[pdi].stack)
+        pdi += 1u64
+    }
+    // 9. Paradox anomalies
+    let ann: u64 = if w.anomalies.len() > 16u64 { 16u64 } else { w.anomalies.len() }
+    b.push_u32_le(ann.to_u32())
+    let ani: u64 = 0u64
+    while ani < ann {
+        let an: ParadoxAnomaly = w.anomalies[ani]
+        bw_coord(mut b, an.pos)
+        bw_i32(mut b, an.radius)
+        b.push_u32_le(an.age)
+        bw_bool(mut b, an.shrinking)
+        ani += 1u64
+    }
     std.bytes.Bytes.into_vec(move b)
 }
 
 /// Encodes one `MachineNode` into `b`.
 pub fn encode_machine(mut b: std.bytes.Bytes, m: MachineNode) {
+    encode_machine_ex(mut b, m, true)
+}
+
+/// Encodes one `MachineNode` into `b`, optionally omitting `paradox_entities` SNBT payloads for S2C sync.
+pub fn encode_machine_ex(mut b: std.bytes.Bytes, m: MachineNode, include_snbt: bool) {
     bw_coord(mut b, m.pos)
     b.push_byte(machine_to_u8(m.kind))
     b.push_byte(m.facing)
@@ -993,6 +1225,22 @@ pub fn encode_machine(mut b: std.bytes.Bytes, m: MachineNode) {
         bw_i32(mut b, m.paradox_snap[ki].dz)
         bw_str(mut b, m.paradox_snap[ki].state_name, 192u64)
         ki += 1u64
+    }
+    let en: u64 = if m.paradox_entities.len() > MAX_PARADOX_ENTITIES { MAX_PARADOX_ENTITIES } else { m.paradox_entities.len() }
+    b.push_u16_le(en.to_u16())
+    let ei: u64 = 0u64
+    while ei < en {
+        b.push_u64_le(m.paradox_entities[ei].type_hash)
+        bw_i32(mut b, m.paradox_entities[ei].dx_m)
+        bw_i32(mut b, m.paradox_entities[ei].dy_m)
+        bw_i32(mut b, m.paradox_entities[ei].dz_m)
+        bw_i32(mut b, m.paradox_entities[ei].yaw_d)
+        if include_snbt {
+            bw_str(mut b, m.paradox_entities[ei].snbt, MAX_CAPTURED_SNBT_BYTES)
+        } else {
+            b.push_u16_le(0u16)
+        }
+        ei += 1u64
     }
 }
 
@@ -1107,6 +1355,25 @@ pub fn decode_machine(mut r: ByteReader, src: [u8]) -> Option<MachineNode> {
         }
         ki += 1u64
     }
+    let en: u64 = r.u16(src).to_u64()
+    if en > MAX_PARADOX_ENTITIES {
+        r.bad = true
+        return .None
+    }
+    let ei: u64 = 0u64
+    while ei < en {
+        let th: u64 = r.u64(src)
+        let dx_m: i32 = r.i32(src)
+        let dy_m: i32 = r.i32(src)
+        let dz_m: i32 = r.i32(src)
+        let yaw_d: i32 = r.i32(src)
+        let snbt: str = r.str_bounded(src, MAX_CAPTURED_SNBT_BYTES)
+        if r.bad { return .None }
+        if th != 0u64 {
+            m.paradox_entities.push(ParadoxEntityEntry { type_hash: th, dx_m, dy_m, dz_m, yaw_d, snbt: move snbt })
+        }
+        ei += 1u64
+    }
     if r.bad { return .None }
     .Some(move m)
 }
@@ -1213,6 +1480,53 @@ pub fn decode_world(src: [u8]) -> Option<JdtWorld> {
         w.pending_recalls.push(PendingDeathRecall { uuid_hi, uuid_lo, dim, x, y, z })
         ri += 1u32
     }
+    // 8. Pending drops
+    let pdc: u32 = r.u32(src)
+    if r.bad || pdc > MAX_PENDING_DROPS { return .None }
+    let pdi: u32 = 0u32
+    while pdi < pdc {
+        let pos: BlockCoord = r.coord(src)
+        let stack: JdtStack = r.stack(src)
+        if r.bad { return .None }
+        if !stack.is_empty() && stack.is_valid() {
+            w.pending_drops.push(PendingDrop { pos, stack })
+        }
+        pdi += 1u32
+    }
+    // 9. Paradox anomalies
+    let anc: u32 = r.u32(src)
+    if r.bad || anc > 16u32 { return .None }
+    let ani: u32 = 0u32
+    while ani < anc {
+        let pos: BlockCoord = r.coord(src)
+        let radius: i32 = clamp_i32(r.i32(src), 0i32, 16i32)
+        let age: u32 = r.u32(src)
+        let shrinking: bool = r.bool(src)
+        if r.bad { return .None }
+        if radius > 0i32 {
+            w.anomalies.push(ParadoxAnomaly { pos, radius, age, shrinking })
+        }
+        ani += 1u32
+    }
     if r.bad || r.off != src.len() { return .None }
     .Some(move w)
+}
+/// Appends a non-empty valid stack to `w.pending_drops` (merging into matching entries if possible).
+pub fn queue_pending_drop(mut w: JdtWorld, pos: BlockCoord, st: JdtStack) {
+    if st.is_empty() || !st.is_valid() { return }
+    let i: u64 = 0u64
+    while i < w.pending_drops.len() {
+        let cur: PendingDrop = w.pending_drops[i]
+        if cur.pos == pos && cur.stack.item_hash == st.item_hash && cur.stack.meta_id == st.meta_id {
+            let sum: u64 = cur.stack.count.to_u64() + st.count.to_u64()
+            if sum <= 64u64 {
+                w.pending_drops[i].stack.count = sum.to_u32()
+                return
+            }
+        }
+        i += 1u64
+    }
+    if w.pending_drops.len() < MAX_PENDING_DROPS.to_u64() {
+        w.pending_drops.push(PendingDrop { pos, stack: st })
+    }
 }

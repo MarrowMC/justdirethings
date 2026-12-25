@@ -28,6 +28,12 @@ pub const COMP_KEY_BAR_VAL: str = "justdirethings:bar_val"
 pub const COMP_KEY_BAR_MAX: str = "justdirethings:bar_max"
 /// 4-byte LE `MCP1` key read by `MITD` item fill bars (RGB color).
 pub const COMP_KEY_BAR_COL: str = "justdirethings:bar_col"
+/// 8-byte LE `MCP1` key read by `MITD` v2 secondary item fill bars (value).
+pub const COMP_KEY_BAR2_VAL: str = "justdirethings:bar2_val"
+/// 8-byte LE `MCP1` key read by `MITD` v2 secondary item fill bars (capacity).
+pub const COMP_KEY_BAR2_MAX: str = "justdirethings:bar2_max"
+/// Maximum captured entity SNBT bytes stored in `JdtItemData` (fits under `SNBT_MAX_BYTES = 16384`).
+pub const MAX_CAPTURED_SNBT_BYTES: u64 = 16000u64
 
 /// Network channel name for JDT C2S and S2C packets.
 pub const JDT_NET_CHANNEL: str = "justdirethings:main"
@@ -302,7 +308,7 @@ pub fn stack_from_handle(h: marrow.StackHandle) -> JdtStack {
     JdtStack {
         item_hash: h.key.bits,
         count: cnt,
-        meta_id: if mid == 0xFFFF_FFFFu32 { 0u32 } else { mid },
+        meta_id: mid,
     }
 }
 
@@ -1486,4 +1492,65 @@ pub fn rng_next(mut state: u64) -> u64 {
     x = x ^ (x >> 27u64)
     state = x
     x * 0x2545_F491_4F6C_DD1Du64
+}
+/// Returns `true` when `h` is one of the 4 JDT bows.
+pub fn item_is_bow(h: u64) -> bool {
+    h == jdt_hash("bow_ferricore") || h == jdt_hash("bow_blazegold")
+        || h == jdt_hash("bow_celestigem") || h == jdt_hash("bow_eclipsealloy")
+}
+
+/// Returns `true` when `h` is a dual-bar item (FE or durability primary + fluid secondary).
+pub fn item_has_secondary_fluid_bar(h: u64) -> bool {
+    h == jdt_hash("time_wand") || h == jdt_hash("polymorphic_wand_v2")
+        || h == jdt_hash("portalgun_v2") || h == jdt_hash("polymorphic_wand")
+}
+
+/// Returns `true` when `h` is a JDT item with innate `LAVAREPAIR`.
+pub fn item_has_lava_repair(h: u64) -> bool {
+    (item_supported_abilities(h) & ab_bit(AB_LAVAREPAIR)) != 0u64
+}
+
+/// Returns `true` when `s` does not carry `META_ID_INVALID` (`0xFFFF_FFFF`).
+@budget(max_heap_allocs: 0)
+pub fn JdtStack.is_valid(s: JdtStack) -> bool {
+    s.meta_id != 0xFFFF_FFFFu32
+}
+
+/// Returns `true` when `h` is a Celestigem or Eclipse Alloy paxel.
+pub fn item_is_paxel(h: u64) -> bool {
+    h == jdt_hash("celestigem_paxel") || h == jdt_hash("eclipsealloy_paxel")
+}
+
+/// Returns upstream `BaseBow.getMaxDraw()` in ticks (`20/17/14/10`), or `20` by default.
+pub fn bow_max_draw_ticks(h: u64) -> u16 {
+    if h == jdt_hash("bow_eclipsealloy") { 10u16 }
+    else if h == jdt_hash("bow_celestigem") { 14u16 }
+    else if h == jdt_hash("bow_blazegold") { 17u16 }
+    else { 20u16 }
+}
+
+/// Returns `true` when `ab` can be actively triggered via keybind or the Tool Settings `Use` button.
+@budget(max_heap_allocs: 0)
+pub fn ab_is_triggerable(ab: u8) -> bool {
+    ab == AB_MOBSCANNER || ab == AB_ORESCANNER || ab == AB_OREXRAY || ab == AB_GLOWING
+        || ab == AB_LAWNMOWER || ab == AB_LEAFBREAKER || ab == AB_AIRBURST || ab == AB_VOIDSHIFT
+        || ab == AB_ECLIPSEGATE || ab == AB_INVULNERABILITY || ab == AB_CAUTERIZEWOUNDS
+        || ab == AB_GROUNDSTOMP || ab == AB_EARTHQUAKE || ab == AB_STUPEFY || ab == AB_DECOY
+        || ab == AB_DEBUFFREMOVER || ab == AB_NOAI || ab == AB_PHASE
+}
+
+/// Formats a GLFW key code (`A..Z`, `0..9`) into a compact button label.
+pub fn key_code_short(kc: u16) -> str {
+    if kc == 0u16 { return "Key".clone() }
+    if (kc >= 65u16 && kc <= 90u16) || (kc >= 48u16 && kc <= 57u16) {
+        let b: [u8; 1] = [kc.to_u8()]
+        return std.text.from_utf8_slice(b) ?? "K${kc}"
+    }
+    "K${kc}"
+}
+
+/// Builds the live host `ai.EntityId` (`(1 << 32) | mc_id`) so `EntityId.is_null` is `false`.
+@budget(max_heap_allocs: 0)
+pub fn live_entity_id(mc_id: u32) -> ai.EntityId {
+    if mc_id == 0u32 { ai.ENTITY_NULL } else { ai.EntityId { bits: (1u64 << 32u64) | mc_id.to_u64() } }
 }

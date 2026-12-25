@@ -308,7 +308,7 @@ pub fn encode_s2c_machine(carried: JdtStack, m: MachineNode) -> Vec<u8> {
     let b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(512u64)
     b.push_byte(S2C_MACHINE_SYNC)
     bw_stack(mut b, carried)
-    encode_machine(mut b, m)
+    encode_machine_ex(mut b, m, false)
     std.bytes.Bytes.into_vec(move b)
 }
 
@@ -343,6 +343,37 @@ pub struct ClientGooFace {
     pub progress: u8
 }
 
+/// Client-side translucent ghost block (Eclipse Gate fade or Paradox Machine preview).
+pub struct ClientGhostBlock {
+    /// World coordinate.
+    pub pos: BlockCoord
+    /// Canonical blockstate string.
+    pub state_name: str
+    /// Tint `0xRRGGBBAA`.
+    pub rgba: u32
+}
+
+/// Client-side ghost/preview entity (Paradox Machine preview or active `decoy_entity`).
+@derive(Copy, Eq)
+pub struct ClientGhostEntity {
+    /// Dimension ID.
+    pub dim: i32
+    /// World X in milli-blocks.
+    pub x_m: i64
+    /// World Y in milli-blocks.
+    pub y_m: i64
+    /// World Z in milli-blocks.
+    pub z_m: i64
+    /// Yaw in tenths of a degree.
+    pub yaw_d: i32
+    /// Scale in hundredths (`100` = `1.0`).
+    pub scale_c: u16
+    /// Entity type hash.
+    pub type_hash: u64
+    /// Fullbright flag.
+    pub fullbright: bool
+}
+
 /// Client-synced 3D overlay snapshot (works identically in singleplayer and dedicated server).
 pub struct ClientRenderSnap {
     /// Active area wireframes.
@@ -359,6 +390,12 @@ pub struct ClientRenderSnap {
     pub highlights: Vec<ScanHighlight>
     /// Active paradox anomalies.
     pub anomalies: Vec<ParadoxAnomaly>
+    /// Translucent ghost blocks (Eclipse Gate + Paradox Machine).
+    pub ghost_blocks: Vec<ClientGhostBlock>
+    /// Ghost/preview entities (Paradox Machine + Decoy).
+    pub ghost_entities: Vec<ClientGhostEntity>
+    /// `MOBSCANNER` glowing entity IDs.
+    pub glow_entities: Vec<u64>
 }
 
 /// Creates an empty `ClientRenderSnap`.
@@ -371,6 +408,9 @@ pub fn ClientRenderSnap.new() -> ClientRenderSnap {
         beams: Vec.new<EnergyBeamFx>(),
         highlights: Vec.new<ScanHighlight>(),
         anomalies: Vec.new<ParadoxAnomaly>(),
+        ghost_blocks: Vec.new<ClientGhostBlock>(),
+        ghost_entities: Vec.new<ClientGhostEntity>(),
+        glow_entities: Vec.new<u64>(),
     }
 }
 
@@ -494,6 +534,112 @@ pub fn encode_s2c_render(w: JdtWorld, now_tick: u64) -> Vec<u8> {
         bw_i32(mut b, w.anomalies[xi].radius)
         xi += 1u64
     }
+    // Ghost blocks (Eclipse Gate + Paradox Machine preview, up to 128)
+    let gbs: Vec<ClientGhostBlock> = Vec.new<ClientGhostBlock>()
+    let gti: u64 = 0u64
+    while gti < w.gates.len() && gbs.len() < 128u64 {
+        let life: u32 = w.gates[gti].life.to_u32()
+        let max_l: u32 = ECLIPSE_GATE_MAX_LIFE.to_u32()
+        let alpha: u32 = if life < 15u32 {
+            40u32 + ((15u32 - life) * 140u32) / 15u32
+        } else if life + 20u32 > max_l {
+            let rem: u32 = if max_l > life { max_l - life } else { 0u32 }
+            40u32 + ((20u32 - rem) * 160u32) / 20u32
+        } else {
+            48u32
+        }
+        gbs.push(ClientGhostBlock {
+            pos: w.gates[gti].pos,
+            state_name: w.gates[gti].source_state.clone(),
+            rgba: 0xCCBB_FF00u32 | (alpha & 0xFFu32),
+        })
+        gti += 1u64
+    }
+    let pmi: u64 = 0u64
+    while pmi < w.machines.len() && gbs.len() < 128u64 {
+        if w.machines[pmi].kind == .ParadoxMachine && w.machines[pmi].paradox_render {
+            let mp: BlockCoord = w.machines[pmi].pos
+            let si: u64 = 0u64
+            while si < w.machines[pmi].paradox_snap.len() && gbs.len() < 128u64 {
+                gbs.push(ClientGhostBlock {
+                    pos: BlockCoord.new(mp.dim, mp.x + w.machines[pmi].paradox_snap[si].dx, mp.y + w.machines[pmi].paradox_snap[si].dy, mp.z + w.machines[pmi].paradox_snap[si].dz),
+                    state_name: w.machines[pmi].paradox_snap[si].state_name.clone(),
+                    rgba: 0x88FF_CC88u32,
+                })
+                si += 1u64
+            }
+        }
+        pmi += 1u64
+    }
+    b.push_u16_le(gbs.len().to_u16())
+    let gbi: u64 = 0u64
+    while gbi < gbs.len() {
+        bw_coord(mut b, gbs[gbi].pos)
+        bw_str(mut b, gbs[gbi].state_name, 160u64)
+        b.push_u32_le(gbs[gbi].rgba)
+        gbi += 1u64
+    }
+    // Ghost entities (Decoys as minecraft:mannequin + Paradox Machine preview, up to 64)
+    let ges: Vec<ClientGhostEntity> = Vec.new<ClientGhostEntity>()
+    let man_h: u64 = full_hash("minecraft:mannequin")
+    let dci: u64 = 0u64
+    while dci < w.decoys.len() && ges.len() < 64u64 {
+        let dc: DecoyNode = w.decoys[dci]
+        ges.push(ClientGhostEntity {
+            dim: dc.dim, x_m: dc.x_m, y_m: dc.y_m, z_m: dc.z_m,
+            yaw_d: dc.yaw_d, scale_c: 100u16, type_hash: man_h, fullbright: false,
+        })
+        dci += 1u64
+    }
+    pmi = 0u64
+    while pmi < w.machines.len() && ges.len() < 64u64 {
+        if w.machines[pmi].kind == .ParadoxMachine && w.machines[pmi].paradox_render {
+            let mp: BlockCoord = w.machines[pmi].pos
+            let ei: u64 = 0u64
+            while ei < w.machines[pmi].paradox_entities.len() && ges.len() < 64u64 {
+                ges.push(ClientGhostEntity {
+                    dim: mp.dim,
+                    x_m: mp.x.to_i64() * 1000i64 + w.machines[pmi].paradox_entities[ei].dx_m.to_i64(),
+                    y_m: mp.y.to_i64() * 1000i64 + w.machines[pmi].paradox_entities[ei].dy_m.to_i64(),
+                    z_m: mp.z.to_i64() * 1000i64 + w.machines[pmi].paradox_entities[ei].dz_m.to_i64(),
+                    yaw_d: w.machines[pmi].paradox_entities[ei].yaw_d,
+                    scale_c: 85u16,
+                    type_hash: w.machines[pmi].paradox_entities[ei].type_hash,
+                    fullbright: true,
+                })
+                ei += 1u64
+            }
+        }
+        pmi += 1u64
+    }
+    b.push_u16_le(ges.len().to_u16())
+    let gei: u64 = 0u64
+    while gei < ges.len() {
+        let ge: ClientGhostEntity = ges[gei]
+        bw_i32(mut b, ge.dim)
+        let tmp8: [u8; 8] = [0u8; 8]
+        wire.put_i64_le(mut tmp8, 0u64, ge.x_m); b.push_bytes(tmp8)
+        wire.put_i64_le(mut tmp8, 0u64, ge.y_m); b.push_bytes(tmp8)
+        wire.put_i64_le(mut tmp8, 0u64, ge.z_m); b.push_bytes(tmp8)
+        bw_i32(mut b, ge.yaw_d)
+        b.push_u16_le(ge.scale_c)
+        b.push_u64_le(ge.type_hash)
+        bw_bool(mut b, ge.fullbright)
+        gei += 1u64
+    }
+    // Glow overrides (up to 64)
+    let gls: Vec<u64> = Vec.new<u64>()
+    let gli: u64 = 0u64
+    while gli < w.glows.len() && gls.len() < 64u64 {
+        if w.glows[gli].until_tick >= now_tick { gls.push(w.glows[gli].entity_bits) }
+        gli += 1u64
+    }
+    b.push_u16_le(gls.len().to_u16())
+    let glj: u64 = 0u64
+    while glj < gls.len() {
+        b.push_u64_le(gls[glj])
+        glj += 1u64
+    }
     std.bytes.Bytes.into_vec(move b)
 }
 
@@ -571,6 +717,44 @@ pub fn decode_s2c_render(mut r: ByteReader, src: [u8]) -> Option<ClientRenderSna
         let pos: BlockCoord = r.coord(src)
         let radius: i32 = r.i32(src)
         s.anomalies.push(ParadoxAnomaly { pos, radius, age: 0u32, shrinking: false })
+        i += 1u16
+    }
+    let gbn: u16 = r.u16(src)
+    if gbn > 128u16 { return .None }
+    i = 0u16
+    while i < gbn {
+        let pos: BlockCoord = r.coord(src)
+        let nm: str = r.str_bounded(src, 160u64)
+        let rgba: u32 = r.u32(src)
+        if r.bad { return .None }
+        if !nm.is_empty() { s.ghost_blocks.push(ClientGhostBlock { pos, state_name: move nm, rgba }) }
+        i += 1u16
+    }
+    let gen_c: u16 = r.u16(src)
+    if gen_c > 64u16 { return .None }
+    i = 0u16
+    while i < gen_c {
+        let dim: i32 = r.i32(src)
+        if r.off + 24u64 > src.len() { return .None }
+        let x_m: i64 = wire.get_i64_le(src, r.off); r.off += 8u64
+        let y_m: i64 = wire.get_i64_le(src, r.off); r.off += 8u64
+        let z_m: i64 = wire.get_i64_le(src, r.off); r.off += 8u64
+        let yaw_d: i32 = r.i32(src)
+        let scale_c: u16 = r.u16(src)
+        let type_hash: u64 = r.u64(src)
+        let fullbright: bool = r.bool(src)
+        if r.bad { return .None }
+        if type_hash != 0u64 {
+            s.ghost_entities.push(ClientGhostEntity { dim, x_m, y_m, z_m, yaw_d, scale_c, type_hash, fullbright })
+        }
+        i += 1u16
+    }
+    let gln: u16 = r.u16(src)
+    if gln > 64u16 { return .None }
+    i = 0u16
+    while i < gln {
+        let eb: u64 = r.u64(src)
+        if eb != 0u64 { s.glow_entities.push(eb) }
         i += 1u16
     }
     if r.bad { return .None }

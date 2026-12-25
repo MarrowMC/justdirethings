@@ -1,0 +1,9 @@
+{
+  "type": "marrow:custom_smithing",
+  "id": "justdirethings:ability",
+  "base": "justdirethings:blazegold_leggings",
+  "addition": "justdirethings:upgrade_swimspeed",
+  "result": {
+    "id": "justdirethings:blazegold_leggings"
+  }
+}

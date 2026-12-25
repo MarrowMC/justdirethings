@@ -1,0 +1,9 @@
+{
+  "type": "marrow:custom_smithing",
+  "id": "justdirethings:ability",
+  "base": "justdirethings:blazegold_axe",
+  "addition": "justdirethings:upgrade_leafbreaker",
+  "result": {
+    "id": "justdirethings:blazegold_axe"
+  }
+}

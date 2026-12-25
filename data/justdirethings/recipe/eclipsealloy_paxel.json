@@ -1,0 +1,10 @@
+{
+  "type": "marrow:custom_smithing",
+  "id": "justdirethings:paxel",
+  "template": "justdirethings:eclipsealloy_pickaxe",
+  "base": "justdirethings:eclipsealloy_axe",
+  "addition": "justdirethings:eclipsealloy_shovel",
+  "result": {
+    "id": "justdirethings:eclipsealloy_paxel"
+  }
+}

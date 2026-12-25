@@ -1,0 +1,9 @@
+{
+  "type": "marrow:custom_smithing",
+  "id": "justdirethings:ability",
+  "base": "justdirethings:eclipsealloy_sword",
+  "addition": "justdirethings:upgrade_cauterizewounds",
+  "result": {
+    "id": "justdirethings:eclipsealloy_sword"
+  }
+}

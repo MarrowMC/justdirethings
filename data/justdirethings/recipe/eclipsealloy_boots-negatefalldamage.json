@@ -1,0 +1,9 @@
+{
+  "type": "marrow:custom_smithing",
+  "id": "justdirethings:ability",
+  "base": "justdirethings:eclipsealloy_boots",
+  "addition": "justdirethings:upgrade_negatefalldamage",
+  "result": {
+    "id": "justdirethings:eclipsealloy_boots"
+  }
+}

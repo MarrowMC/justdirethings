@@ -1,0 +1,9 @@
+{
+  "type": "marrow:custom_smithing",
+  "id": "justdirethings:ability",
+  "base": "justdirethings:ferricore_axe",
+  "addition": "justdirethings:upgrade_leafbreaker",
+  "result": {
+    "id": "justdirethings:ferricore_axe"
+  }
+}

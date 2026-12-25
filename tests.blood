@@ -16,8 +16,8 @@ test "test_mcnt_counts_and_decode" {
     assert v.count(content.TBL_ITEM) == 186u32
     // 11 unified 26.4.1 fluids
     assert v.count(content.TBL_FLUID) == 11u32
-    // 4 registered entities (1 ENT_NON_LIVING guarded by GAP-EXP-00)
-    assert v.count(content.TBL_ENTITY) == 4u32
+    // All 8 registered entities (portal, time_wand, paradox, areaeffectcloud, decoy, creature_catcher, portal_projectile, justdirearrow)
+    assert v.count(content.TBL_ENTITY) == 8u32
     // 4 sounds, 2 keybinds, 1 creative tab
     assert v.count(content.TBL_SOUND) == 4u32
     assert v.count(content.TBL_KEYBIND) == 2u32
@@ -455,5 +455,318 @@ test "test_simhost_config_and_world_save_hooks" {
         on_world_load()
         on_shutdown()
         reset_live_state()
+    }
+}
+test "test_item_data_v2_capture_potion_and_dual_bar" {
+    let cfg: JdtConfig = JdtConfig.default()
+    let d: JdtItemData = JdtItemData.default()
+    d.energy = 50000i32
+    d.fluid_kind = .Time
+    d.fluid_mb = 3500i32
+    d.cap_type_hash = full_hash("minecraft:cow")
+    d.cap_name = "Bessie".clone()
+    d.cap_snbt = "{id:\"minecraft:cow\",Health:10.0f}".clone()
+    d.potion_mb = 500i32
+    d.potion_hash = full_hash("minecraft:swiftness")
+    d.potion_effect_hash = full_hash("minecraft:speed")
+    d.potion_duration = 3600i32
+    d.potion_amp = 1u8
+    d.potion_rgb = 0x0033_EBFFu32
+    d.potion_name = "minecraft:swiftness".clone()
+    d.pg_fuel = JdtStack { item_hash: jdt_hash("fuel_canister"), count: 1u32, meta_id: 7u32 }
+    d.pg_fuel_mcp1 = component.empty_patch_bytes()
+
+    let enc: Vec<u8> = encode_item_data(d)
+    let .Some(d2) = decode_item_data(enc.view_of()) else { assert false; return }
+    assert d2.cap_type_hash == full_hash("minecraft:cow")
+    assert d2.cap_name == "Bessie"
+    assert d2.cap_snbt == "{id:\"minecraft:cow\",Health:10.0f}"
+    assert d2.potion_mb == 500i32
+    assert d2.potion_hash == full_hash("minecraft:swiftness")
+    assert d2.potion_effect_hash == full_hash("minecraft:speed")
+    assert d2.potion_duration == 3600i32
+    assert d2.potion_amp == 1u8
+    assert d2.potion_name == "minecraft:swiftness"
+    assert d2.pg_fuel_mcp1.len() == component.empty_patch_bytes().len()
+
+    // Dual-bar overlay on time_wand writes both primary FE and secondary fluid keys.
+    let .Some(ov) = build_item_mcp1_overlay(jdt_hash("time_wand"), d, cfg) else { assert false; return }
+    let .Some(patch) = component.decode_patch(ov.view_of()) else { assert false; return }
+    assert patch.get_payload(COMP_KEY_BAR_VAL).is_some()
+    assert patch.get_payload(COMP_KEY_BAR2_VAL).is_some()
+    assert patch.get_payload(COMP_KEY_BAR2_MAX).is_some()
+
+    // Potion canister writes dynamic bar color key.
+    let .Some(pov) = build_item_mcp1_overlay(jdt_hash("potion_canister"), d, cfg) else { assert false; return }
+    let .Some(pp) = component.decode_patch(pov.view_of()) else { assert false; return }
+    assert pp.get_payload(COMP_KEY_BAR_COL).is_some()
+
+    // Empty potion_mb clears potion metadata on decode.
+    d.potion_mb = 0i32
+    let enc_e: Vec<u8> = encode_item_data(d)
+    let .Some(de) = decode_item_data(enc_e.view_of()) else { assert false; return }
+    assert de.potion_hash == 0u64 && de.potion_name.is_empty()
+}
+
+test "test_meta_id_invalid_rejected_everywhere" {
+    // stack_from_handle must NOT silently coerce META_ID_INVALID (0xFFFF_FFFF) to 0.
+    let bad_h: marrow.StackHandle = marrow.StackHandle {
+        key: resource.key_from_bits(full_hash("minecraft:diamond")),
+        amount: 4i64,
+        aux_val: 0xFFFF_FFFFu64,
+    }
+    let bs: JdtStack = stack_from_handle(bad_h)
+    assert !bs.is_empty()
+    assert !bs.is_valid()
+    assert bs.meta_id == 0xFFFF_FFFFu32
+
+    // ByteReader.stack fails closed on META_ID_INVALID.
+    let b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(16u64)
+    b.push_u64_le(full_hash("minecraft:diamond"))
+    b.push_u32_le(1u32)
+    b.push_u32_le(0xFFFF_FFFFu32)
+    let raw: Vec<u8> = std.bytes.Bytes.into_vec(move b)
+    let r: ByteReader = ByteReader.new()
+    let _ = r.stack(raw.view_of())
+    assert r.bad
+
+    // slots_insert rejects META_ID_INVALID.
+    let slots: Vec<JdtStack> = Vec.new<JdtStack>()
+    slots.push(JdtStack.empty())
+    assert slots_insert(mut slots, full_hash("minecraft:diamond"), 0xFFFF_FFFFu32, 1i64, 64u32, false) == 0i64
+    assert slots[0u64].is_empty()
+
+    // queue_pending_drop ignores META_ID_INVALID and merges valid stacks.
+    let w: JdtWorld = JdtWorld.new()
+    let p: BlockCoord = BlockCoord.new(0i32, 1i32, 64i32, 2i32)
+    queue_pending_drop(mut w, p, bs)
+    assert w.pending_drops.is_empty()
+    queue_pending_drop(mut w, p, JdtStack { item_hash: full_hash("minecraft:iron_ingot"), count: 10u32, meta_id: 0u32 })
+    queue_pending_drop(mut w, p, JdtStack { item_hash: full_hash("minecraft:iron_ingot"), count: 15u32, meta_id: 0u32 })
+    assert w.pending_drops.len() == 1u64 && w.pending_drops[0u64].stack.count == 25u32
+}
+
+test "test_world_v2_paradox_entities_pending_drops_and_render_snap" {
+    let w: JdtWorld = JdtWorld.new()
+    let pm: MachineNode = MachineNode.new(BlockCoord.new(0i32, 2i32, 64i32, 3i32), .ParadoxMachine, DIR_UP, 0u64, 0u64)
+    pm.paradox_render = true
+    pm.paradox_snap.push(ParadoxBlockEntry { dx: 0i32, dy: 1i32, dz: 0i32, state_name: "minecraft:diamond_ore".clone() })
+    pm.paradox_entities.push(ParadoxEntityEntry {
+        type_hash: full_hash("minecraft:sheep"),
+        dx_m: 500i32, dy_m: 1000i32, dz_m: -250i32, yaw_d: 900i32,
+        snbt: "{id:\"minecraft:sheep\",Color:14b}".clone(),
+    })
+    w.machines.push(move pm)
+    w.gates.push(EclipseGateNode { pos: BlockCoord.new(0i32, 5i32, 64i32, 5i32), life: 10u16, source_state: "minecraft:stone".clone() })
+    w.anomalies.push(ParadoxAnomaly { pos: BlockCoord.new(0i32, 2i32, 66i32, 3i32), radius: 3i32, age: 400u32, shrinking: false })
+    queue_pending_drop(mut w, BlockCoord.new(0i32, 0i32, 64i32, 0i32), JdtStack { item_hash: full_hash("minecraft:gold_ingot"), count: 7u32, meta_id: 3u32 })
+
+    let blob: Vec<u8> = encode_world(w)
+    let .Some(w2) = decode_world(blob.view_of()) else { assert false; return }
+    assert w2.machines.len() == 1u64
+    assert w2.machines[0u64].paradox_entities.len() == 1u64
+    assert w2.machines[0u64].paradox_entities[0u64].snbt == "{id:\"minecraft:sheep\",Color:14b}"
+    assert w2.pending_drops.len() == 1u64 && w2.pending_drops[0u64].stack.count == 7u32 && w2.pending_drops[0u64].stack.meta_id == 3u32
+    assert w2.anomalies.len() == 1u64 && w2.anomalies[0u64].radius == 3i32
+
+    // S2C machine sync strips large SNBT payloads while keeping entity count & type_hash.
+    let s2cm: Vec<u8> = encode_s2c_machine(JdtStack.empty(), w2.machines[0u64])
+    let rm: ByteReader = ByteReader.new()
+    let _tag: u8 = rm.u8(s2cm.view_of())
+    let _car: JdtStack = rm.stack(s2cm.view_of())
+    let .Some(md) = decode_machine(mut rm, s2cm.view_of()) else { assert false; return }
+    assert md.paradox_entities.len() == 1u64 && md.paradox_entities[0u64].snbt.is_empty()
+
+    // S2C render sync roundtrips ghost blocks, ghost entities (decoy + paradox), and glow IDs.
+    w2.decoys.push(DecoyNode { entity: ai.EntityId { bits: 99u64 }, owner_pid: 1u32, dim: 0i32, x_m: 1500i64, y_m: 64000i64, z_m: -500i64, yaw_d: 1800i32, ticks_left: 150u32 })
+    w2.glows.push(GlowEntry { entity_bits: 77u64, until_tick: 500u64 })
+    let rs: Vec<u8> = encode_s2c_render(w2, 100u64)
+    let rr: ByteReader = ByteReader.new()
+    let _rtag: u8 = rr.u8(rs.view_of())
+    let .Some(snap) = decode_s2c_render(mut rr, rs.view_of()) else { assert false; return }
+    assert snap.ghost_blocks.len() == 2u64
+    assert snap.ghost_entities.len() == 2u64
+    assert snap.ghost_entities[0u64].type_hash == full_hash("minecraft:mannequin")
+    assert snap.ghost_entities[1u64].type_hash == full_hash("minecraft:sheep")
+    assert snap.glow_entities.len() == 1u64 && snap.glow_entities[0u64] == 77u64
+}
+
+test "test_bow_draw_speeds_and_item_classifiers" {
+    assert bow_max_draw_ticks(jdt_hash("bow_ferricore")) == 20u16
+    assert bow_max_draw_ticks(jdt_hash("bow_blazegold")) == 17u16
+    assert bow_max_draw_ticks(jdt_hash("bow_celestigem")) == 14u16
+    assert bow_max_draw_ticks(jdt_hash("bow_eclipsealloy")) == 10u16
+    assert item_is_bow(jdt_hash("bow_eclipsealloy")) && !item_is_bow(jdt_hash("ferricore_sword"))
+    assert item_is_paxel(jdt_hash("celestigem_paxel")) && item_is_paxel(jdt_hash("eclipsealloy_paxel"))
+    assert !item_is_paxel(jdt_hash("celestigem_pickaxe"))
+    assert item_has_secondary_fluid_bar(jdt_hash("time_wand"))
+    assert item_has_secondary_fluid_bar(jdt_hash("portalgun_v2"))
+    assert item_has_secondary_fluid_bar(jdt_hash("polymorphic_wand_v2"))
+    assert item_has_secondary_fluid_bar(jdt_hash("polymorphic_wand"))
+    assert item_has_lava_repair(jdt_hash("blazegold_pickaxe"))
+    assert item_has_lava_repair(jdt_hash("bow_blazegold"))
+    assert item_has_lava_repair(jdt_hash("blazejet_wand"))
+    assert !item_has_lava_repair(jdt_hash("ferricore_pickaxe"))
+    assert is_shovel_flatten_base("minecraft:grass_block") && !is_shovel_flatten_base("minecraft:stone")
+    assert is_neutral_effect(full_hash("minecraft:glowing")) && !is_neutral_effect(full_hash("minecraft:poison"))
+}
+
+test "test_simhost_break_speed_and_intern_invalid_meta" {
+    let sim = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    marrow.sim_set_chunk_loaded(sim, 0i32, 0i32, 0i32, true)
+    marrow.sim_register_block_state(sim, 1u32, "minecraft:stone", true, 0u32, 1.5f32, [])
+    let _ = marrow.sim_add_player(sim, 1u32, 0i32, marrow.Vec3d { x: 0.5f64, y: 64.0f64, z: 0.5f64 })
+    provide { marrow.SimHost(sim) } {
+        let cfg: JdtConfig = JdtConfig.default()
+        // intern_item_data_live rejects META_ID_INVALID.
+        assert intern_item_data_live(jdt_hash("eclipsealloy_pickaxe"), marrow.META_ID_INVALID, JdtItemData.default(), cfg).is_none()
+
+        // 0-FE powered pickaxe -> 0.0 break speed in survival, 1.0 in creative.
+        let ep: u64 = jdt_hash("eclipsealloy_pickaxe")
+        let _ = marrow.WorldWrite.set_player_slot(1u32, 0u16, stack_to_handle(JdtStack { item_hash: ep, count: 1u32, meta_id: 0u32 }))
+        let pos: BlockCoord = BlockCoord.new(0i32, 2i32, 64i32, 2i32)
+        marrow.WorldWrite.set_block(0i32, 2i32, 64i32, 2i32, 1u32)
+        assert compute_break_speed_mult(1u32, pos, DIR_UP, 1u32, false, cfg) == 0.0f32
+        assert compute_break_speed_mult(1u32, pos, DIR_UP, 1u32, true, cfg) == 1.0f32
+
+        // Charged + INSTABREAK -> 1000.0.
+        let d: JdtItemData = JdtItemData.default()
+        d.energy = 10000i32
+        d.installed_ab = ab_bit(AB_INSTABREAK)
+        d.enabled_ab = ab_bit(AB_INSTABREAK)
+        let .Some(mid_ib) = intern_item_data_live(ep, 0u32, d, cfg) else { assert false; return }
+        let _ = marrow.WorldWrite.set_player_slot(1u32, 0u16, stack_to_handle(JdtStack { item_hash: ep, count: 1u32, meta_id: mid_ib }))
+        assert compute_break_speed_mult(1u32, pos, DIR_UP, 1u32, false, cfg) == 1000.0f32
+
+        // Charged + HAMMER (3x3 with 2 extra stone neighbors -> 1/3 speed).
+        let dh: JdtItemData = JdtItemData.default()
+        dh.energy = 10000i32
+        dh.installed_ab = ab_bit(AB_HAMMER)
+        dh.enabled_ab = ab_bit(AB_HAMMER)
+        let .Some(mid_hm) = intern_item_data_live(ep, 0u32, dh, cfg) else { assert false; return }
+        let _ = marrow.WorldWrite.set_player_slot(1u32, 0u16, stack_to_handle(JdtStack { item_hash: ep, count: 1u32, meta_id: mid_hm }))
+        marrow.WorldWrite.set_block(0i32, 1i32, 64i32, 2i32, 1u32)
+        marrow.WorldWrite.set_block(0i32, 3i32, 64i32, 2i32, 1u32)
+        let hm: f32 = compute_break_speed_mult(1u32, pos, DIR_UP, 1u32, false, cfg)
+        assert hm > 0.30f32 && hm < 0.36f32
+    }
+}
+
+test "test_simhost_pending_drops_retry_and_eclipse_gate_can_survive" {
+    let sim = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    marrow.sim_set_chunk_loaded(sim, 0i32, 0i32, 0i32, true)
+    marrow.sim_register_block_state(sim, 10u32, "justdirethings:eclipsegateblock", false, 0u32, -1.0f32, [])
+    marrow.sim_register_block_state(sim, 11u32, "minecraft:torch", false, 0u32, 0.0f32, [])
+    // Mark torch as loaded but unable to survive at (0, 65, 0).
+    marrow.sim_set_block_can_survive(sim, 0i32, 0i32, 65i32, 0i32, 11u32, marrow.BLOCK_CHECK_IN_BOUNDS | marrow.BLOCK_CHECK_LOADED)
+    provide { marrow.SimHost(sim) } {
+        let cfg: JdtConfig = JdtConfig.default()
+        let w: JdtWorld = JdtWorld.new()
+        let gp: BlockCoord = BlockCoord.new(0i32, 0i32, 65i32, 0i32)
+        marrow.WorldWrite.set_block(0i32, 0i32, 65i32, 0i32, 10u32)
+        w.gates.push(EclipseGateNode { pos: gp, life: ECLIPSE_GATE_MAX_LIFE - 1u16, source_state: "minecraft:torch".clone() })
+        queue_pending_drop(mut w, gp, JdtStack { item_hash: full_hash("minecraft:diamond"), count: 2u32, meta_id: 0u32 })
+
+        // First tick retries pending_drop and defers unsupported torch gate.
+        let _ = tick_world_systems(mut w, cfg, 1u64)
+        assert w.pending_drops.is_empty()
+        assert w.gates.len() == 1u64
+        // After grace window, clears to air instead of placing an unsupported torch.
+        let t: u64 = 2u64
+        while t <= 15u64 {
+            let _ = tick_world_systems(mut w, cfg, t)
+            t += 1u64
+        }
+        assert w.gates.is_empty()
+        assert marrow.WorldRead.get_block(0i32, 0i32, 65i32, 0i32) == 0u32
+    }
+}
+
+test "test_simhost_entity_control_no_ai_and_snbt_bound" {
+    let sim = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    marrow.sim_set_chunk_loaded(sim, 0i32, 0i32, 0i32, true)
+    assert ai.EntityId.is_null(live_entity_id(0u32))
+    assert !ai.EntityId.is_null(live_entity_id(1u32))
+    let mob: ai.EntityId = live_entity_id(42u32)
+    marrow.sim_set_entity_nbt(sim, mob, "{id:\"minecraft:pig\",Health:10.0f}")
+    provide { marrow.SimHost(sim) } {
+        let .Some(s) = read_entity_snbt_bounded(mob, marrow.ENTITY_SAVE_STRIP_UUID | marrow.ENTITY_SAVE_STRIP_POS) else {
+            assert false
+            return
+        }
+        assert s.contains("minecraft:pig")
+        assert marrow.WorldWrite.entity_set_flags(mob, marrow.ENT_CTRL_NO_AI, 0u32)
+        let cfg: JdtConfig = JdtConfig.default()
+        let w: JdtWorld = JdtWorld.new()
+        w.no_ai.push(NoAiNode { entity: mob, until_tick: 5u64 })
+        let _ = tick_world_systems(mut w, cfg, 4u64)
+        assert w.no_ai.len() == 1u64
+        let _ = tick_world_systems(mut w, cfg, 5u64)
+        assert w.no_ai.is_empty()
+    }
+    assert (marrow.sim_entity_ctrl_flags(sim, mob) & marrow.ENT_CTRL_NO_AI) == 0u32
+}
+
+test "test_simhost_portbus_rejects_invalid_meta_and_portal_hit" {
+    let sim = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    marrow.sim_set_chunk_loaded(sim, 0i32, 0i32, 0i32, true)
+    provide { marrow.SimHost(sim) } {
+        let cfg: JdtConfig = JdtConfig.default()
+        let w: JdtWorld = JdtWorld.new()
+        let dp: MachineNode = MachineNode.new(BlockCoord.new(0i32, 1i32, 64i32, 1i32), .DropperT1, DIR_UP, 0u64, 0u64)
+        w.machines.push(move dp)
+        let bad_req: marrow.PortIoRequest = marrow.PortIoRequest {
+            op: marrow.PORT_IO_OP_INSERT,
+            dim: 0i32, x: 1i32, y: 64i32, z: 1i32,
+            face: DIR_UP,
+            query_face: DIR_UP,
+            domain: marrow.PORT_DOMAIN_ITEM,
+            resource_hash: full_hash("minecraft:stone"),
+            meta_id: marrow.META_ID_INVALID,
+            amount: 16i64,
+            slot_start: marrow.PORT_IO_SLOT_ANY,
+            simulate: false,
+        }
+        assert !handle_port_io(bad_req, mut w, cfg)
+        assert w.machines[0u64].items[0u64].is_empty()
+
+        // Portal projectile hit opens portal and V2 favorite partner.
+        w.portal_projs.push(ActivePortalProj {
+            entity_bits: 555u64,
+            gun_id: 9u64,
+            is_primary: true,
+            is_v2: true,
+            has_fav: true,
+            fav_pos: BlockCoord.new(0i32, 8i32, 64i32, 8i32),
+            fav_facing: DIR_UP,
+            born_tick: 1u64,
+        })
+        let pev: marrow.ProjectileEvent = marrow.ProjectileEvent {
+            kind: marrow.PROJ_EV_HIT_BLOCK,
+            face: DIR_UP,
+            flags: 0u32,
+            dim: 0i32,
+            projectile: ai.EntityId { bits: 555u64 },
+            damage: 0.0f32,
+            owner: ai.EntityId { bits: 1u64 },
+            target: ai.ENTITY_NULL,
+            entity_type_hash: jdt_hash("portal_projectile"),
+            item_hash: jdt_hash("portal_fluid_catalyst"),
+            item_meta_id: 0u32,
+            def_id: 0u32,
+            pos: marrow.Vec3d { x: 3.5f64, y: 64.0f64, z: 3.5f64 },
+            bx: 3i32, by: 63i32, bz: 3i32,
+            block_state_id: 1u32,
+            age_ticks: 4u32,
+            weapon_hash: jdt_hash("portalgun_v2"),
+            weapon_meta_id: 0u32,
+        }
+        assert handle_portal_projectile_hit(mut w, pev)
+        assert w.portals.len() == 2u64
+        assert w.portal_projs.is_empty()
     }
 }

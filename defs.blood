@@ -6,8 +6,8 @@ namespace justdirethings
 // - 68 blocks (40 `BLOCKS` + 17 `SIDEDBLOCKS` + 11 `FLUID_BLOCKS` linked via `MFLX`)
 // - 11 unified `26.4.1` flowing fluids (`TBL_FLUID` + `MFLX` v1)
 // - 186 items (55 block-items + 34 standalone + 11 buckets + 22 tools + 4 bows + 16 armors + 44 upgrades)
-// - 4 entities (`portal_entity` [1 `ENT_NON_LIVING`, guarded by GAP-EXP-00], `decoy_entity`,
-//   `creature_catcher`, `portal_projectile`); 4 deferred on GAP-EXP-00 / GAP-SW-01
+// - All 8 entities (`portal_entity`, `time_wand_entity`, `paradox_entity`, `justdireareaeffectcloud`,
+//   `decoy_entity`, `creature_catcher`, `portal_projectile`, `justdirearrow`)
 // - 4 sound events (`beep`, `portal_gun_open`, `portal_gun_close`, `paradox_ambient`)
 // - 2 keybinds (`toggle_tool` = V, `tool_ui` = unbound)
 
@@ -131,6 +131,41 @@ priv fn set_fe_bar(mut pack: content.ContentPackBuilder, path: str, default_max:
     )
 }
 
+priv fn set_fluid_bar2(mut pack: content.ContentPackBuilder, path: str, default_max: u64, rgb: u32) {
+    let _ = pack.set_item_secondary_bar_def(JDT_NS, path, content.ItemBarDef {
+        value_key: COMP_KEY_BAR2_VAL.clone(),
+        max_key: COMP_KEY_BAR2_MAX.clone(),
+        color_key: "".clone(),
+        default_max,
+        vis_mode: content.BAR_VIS_ALWAYS,
+        color_mode: content.BAR_COLOR_FIXED_RGB,
+        fixed_rgb: rgb,
+        flags: content.BAR_FLAG_ROUND_WIDTH | content.BAR_FLAG_SECONDARY_ROW,
+    })
+}
+
+priv fn set_block_transformer(mut pack: content.ContentPackBuilder, path: str, tid: str) {
+    let sp: content.ItemExt2Spec = content.item_ext2_empty()
+    sp.block_transformer_id = tid.clone()
+    pack.set_item_ext2(JDT_NS, path, sp)
+}
+
+priv fn add_smithing_template(mut pack: content.ContentPackBuilder, tier: str, add_icon: str) {
+    let path: str = "template_${tier}"
+    add_plain(mut pack, path, 64u16, 0u32)
+    let base_icons: str = "minecraft:container/slot/helmet,minecraft:container/slot/chestplate,minecraft:container/slot/leggings,minecraft:container/slot/boots,minecraft:container/slot/sword,minecraft:container/slot/pickaxe,minecraft:container/slot/axe,minecraft:container/slot/hoe,minecraft:container/slot/shovel"
+    pack.set_item_smithing_template(
+        JDT_NS,
+        path,
+        "justdirethings.smithing.${tier}.applies_to",
+        "justdirethings.smithing.${tier}.ingredients",
+        "justdirethings.smithing.${tier}.base_desc",
+        "justdirethings.smithing.${tier}.add_desc",
+        base_icons,
+        add_icon,
+    )
+}
+
 priv fn add_sided_machine(mut pack: content.ContentPackBuilder, path: str, extra_flags: u32, extra_states: u16) {
     let fl: u32 = content.BLK_OPAQUE | content.BLK_NO_REDSTONE_CONDUCT | extra_flags
     let d: content.BlockDef = mk_blk(2.0f32, 2.0f32, 0u8, 0u8, content.TOOL_PICKAXE, content.RENDER_SOLID, fl, content.STATE_FACING_6 | extra_states, 0x707070u32)
@@ -224,8 +259,17 @@ priv fn add_single_tool(
         ex.flags = content.MITX_FLAG_NO_REEQUIP_ANIM | content.MITX_FLAG_HAS_TOOL_DAMAGE | content.MITX_FLAG_HAS_WEAPON_DAMAGE
         ex.tool_damage_per_block = 0u8
         ex.weapon_damage_per_attack = 0u8
+    } else if tier_name == "blazegold" {
+        ex.flags = ex.flags | content.MITX_FLAG_ITEM_ENTITY_FLUID_EVENT
     }
     let _ = pack.set_item_extras(JDT_NS, p, ex)
+    if suffix == "axe" || suffix == "paxel" {
+        set_block_transformer(mut pack, p, "minecraft:axe")
+    } else if suffix == "shovel" {
+        set_block_transformer(mut pack, p, "minecraft:shovel")
+    } else if suffix == "hoe" {
+        set_block_transformer(mut pack, p, "minecraft:hoe")
+    }
     if fe_cap > 0u32 {
         set_fe_bar(mut pack, p, fe_cap)
     }
@@ -284,6 +328,8 @@ priv fn add_armor_piece(
     ex.equip_sound = equip_sound.clone()
     if fe_cap > 0u32 {
         ex.flags = content.MITX_FLAG_NO_REEQUIP_ANIM
+    } else if tier_name == "blazegold" {
+        ex.flags = ex.flags | content.MITX_FLAG_ITEM_ENTITY_FLUID_EVENT
     }
     let _ = pack.set_item_extras(JDT_NS, p, ex)
     if fe_cap > 0u32 {
@@ -312,7 +358,7 @@ priv fn reg_armor_tier(
     add_armor_piece(mut pack, tier_name, "boots", content.ARMOR_FEET, 13u32 * dur_mult, boots, toughness, kb_res, ench, equip_sound, fireproof, fe_cap)
 }
 
-priv fn add_bow(mut pack: content.ContentPackBuilder, path: str, dur: u32, fireproof: bool, fe_cap: u32) {
+priv fn add_bow(mut pack: content.ContentPackBuilder, path: str, dur: u32, fireproof: bool, fe_cap: u32, draw_ticks: u16, lava_repair: bool) {
     let fl: u32 = if fireproof { content.ITEM_FIREPROOF } else { 0u32 }
     let eff_dur: u32 = if fe_cap > 0u32 { 0u32 } else { dur }
     let d: content.ItemDef = mk_item(1u16, eff_dur, content.ITEM_BOW, 0.0f32, 0.0f32, 0.0f32, 0u8, 1u16, fe_cap.to_u64(), fl)
@@ -323,7 +369,17 @@ priv fn add_bow(mut pack: content.ContentPackBuilder, path: str, dur: u32, firep
     if fe_cap > 0u32 {
         ex.flags = content.MITX_FLAG_NO_REEQUIP_ANIM
     }
+    if lava_repair {
+        ex.flags = ex.flags | content.MITX_FLAG_ITEM_ENTITY_FLUID_EVENT
+    }
     let _ = pack.set_item_extras(JDT_NS, path, ex)
+    let sp: content.ItemExt2Spec = content.item_ext2_empty()
+    sp.item_base = content.ITEM_BASE_BOW
+    sp.proj_range = 15u16
+    sp.draw_ticks = draw_ticks
+    sp.draw_speed_mult = 1.0f32
+    sp.velocity_mult = 1.0f32
+    pack.set_item_ext2(JDT_NS, path, sp)
     if fe_cap > 0u32 {
         set_fe_bar(mut pack, path, fe_cap)
     }
@@ -563,12 +619,18 @@ pub fn register_content(mut pack: content.ContentPackBuilder) {
     set_fuel(mut pack, "coal_t2", 14400u32)
     set_fuel(mut pack, "coal_t3", 43200u32)
     set_fuel(mut pack, "coal_t4", 129600u32)
+    let pc_ex: content.ItemExtras = content.item_extras_empty()
+    pc_ex.flags = content.MITX_FLAG_ITEM_ENTITY_FLUID_EVENT
+    let _ = pack.set_item_extras(JDT_NS, "polymorphic_catalyst", pc_ex)
 
     // 11. 16 gadgets, wands, and canisters.
     let use_fl: u32 = content.ITEM_USE_ON_HOOK | content.ITEM_CONSUME_USE_CLIENT | content.ITEM_CONSUME_USE_ON_CLIENT
     let use_first: u32 = use_fl | content.ITEM_USE_FIRST
 
     add_plain(mut pack, "fuel_canister", 1u16, content.ITEM_CONSUME_USE_CLIENT | content.ITEM_NO_CONTAINER_NEST)
+    let fc_ex: content.ItemExtras = content.item_extras_empty()
+    fc_ex.flags = content.MITX_FLAG_DYNAMIC_FUEL | content.MITX_FLAG_NO_REEQUIP_ANIM
+    let _ = pack.set_item_extras(JDT_NS, "fuel_canister", fc_ex)
     let _ = pack.set_item_bar(JDT_NS, "fuel_canister", COMP_KEY_BAR_VAL, COMP_KEY_BAR_MAX, 10000000u32, content.BAR_VIS_NON_EMPTY, content.BAR_COLOR_FIXED_RGB, 0x00FF_8800u32, content.BAR_FLAG_ROUND_WIDTH)
 
     pack.add_item_in_tab(JDT_NS, "pocket_generator", mk_item(1u16, 0u32, content.ITEM_PLAIN, 0.0f32, 0.0f32, 0.0f32, 0u8, 0u16, 1000000u64, content.ITEM_CONSUME_USE_CLIENT | content.ITEM_NO_CONTAINER_NEST), JDT_NS, JDT_TAB_PATH)
@@ -587,6 +649,9 @@ pub fn register_content(mut pack: content.ContentPackBuilder) {
     let _ = pack.set_item_bar(JDT_NS, "totem_of_death_recall", COMP_KEY_BAR_VAL, "", 1u32, content.BAR_VIS_NONE, content.BAR_COLOR_FIXED_RGB, 0u32, content.BAR_FLAG_FOIL_WHEN_POSITIVE)
 
     pack.add_item_in_tab(JDT_NS, "blazejet_wand", mk_item(1u16, 200u32, content.ITEM_PLAIN, 0.0f32, 0.0f32, 0.0f32, 0u8, 0u16, 0u64, content.ITEM_FIREPROOF | use_fl), JDT_NS, JDT_TAB_PATH)
+    let bj_ex: content.ItemExtras = content.item_extras_empty()
+    bj_ex.flags = content.MITX_FLAG_ITEM_ENTITY_FLUID_EVENT
+    let _ = pack.set_item_extras(JDT_NS, "blazejet_wand", bj_ex)
 
     pack.add_item_in_tab(JDT_NS, "voidshift_wand", mk_item(1u16, 0u32, content.ITEM_PLAIN, 0.0f32, 0.0f32, 0.0f32, 0u8, 0u16, 10000u64, content.ITEM_FIREPROOF | use_fl), JDT_NS, JDT_TAB_PATH)
     set_fe_bar(mut pack, "voidshift_wand", 10000u32)
@@ -596,8 +661,10 @@ pub fn register_content(mut pack: content.ContentPackBuilder) {
 
     pack.add_item_in_tab(JDT_NS, "time_wand", mk_item(1u16, 0u32, content.ITEM_PLAIN, 0.0f32, 0.0f32, 0.0f32, 0u8, 0u16, 100000u64, use_first), JDT_NS, JDT_TAB_PATH)
     set_fe_bar(mut pack, "time_wand", 100000u32)
+    set_fluid_bar2(mut pack, "time_wand", 8000u64, 0x0033_FF66u32)
 
     add_plain(mut pack, "creaturecatcher", 64u16, content.ITEM_CONSUME_USE_CLIENT)
+    let _ = pack.set_item_bar(JDT_NS, "creaturecatcher", COMP_KEY_BAR_VAL, "", 1u32, content.BAR_VIS_NONE, content.BAR_COLOR_FIXED_RGB, 0u32, content.BAR_FLAG_FOIL_WHEN_POSITIVE)
     add_plain(mut pack, "machinesettingscopier", 1u16, use_first)
 
     pack.add_item_in_tab(JDT_NS, "portalgun", mk_item(1u16, 0u32, content.ITEM_PLAIN, 0.0f32, 0.0f32, 0.0f32, 0u8, 0u16, 100000u64, use_fl | content.ITEM_NO_CREATIVE_BREAK), JDT_NS, JDT_TAB_PATH)
@@ -605,23 +672,47 @@ pub fn register_content(mut pack: content.ContentPackBuilder) {
 
     pack.add_item_in_tab(JDT_NS, "portalgun_v2", mk_item(1u16, 0u32, content.ITEM_PLAIN, 0.0f32, 0.0f32, 0.0f32, 0u8, 0u16, 1000000u64, use_fl | content.ITEM_NO_CREATIVE_BREAK), JDT_NS, JDT_TAB_PATH)
     set_fe_bar(mut pack, "portalgun_v2", 1000000u32)
+    set_fluid_bar2(mut pack, "portalgun_v2", 1000u64, 0x0022_DD55u32)
 
     add_plain(mut pack, "fluid_canister", 1u16, use_fl)
-    let _ = pack.set_item_bar(JDT_NS, "fluid_canister", COMP_KEY_BAR_VAL, COMP_KEY_BAR_MAX, 8000u32, content.BAR_VIS_NON_EMPTY, content.BAR_COLOR_FIXED_RGB, 0x0040_C7C7u32, content.BAR_FLAG_ROUND_WIDTH)
+    let _ = pack.set_item_bar_def(JDT_NS, "fluid_canister", content.ItemBarDef {
+        value_key: COMP_KEY_BAR_VAL.clone(),
+        max_key: COMP_KEY_BAR_MAX.clone(),
+        color_key: COMP_KEY_BAR_COL.clone(),
+        default_max: 8000u64,
+        vis_mode: content.BAR_VIS_NON_EMPTY,
+        color_mode: content.BAR_COLOR_FROM_CUSTOM_DATA,
+        fixed_rgb: 0x0040_C7C7u32,
+        flags: content.BAR_FLAG_ROUND_WIDTH,
+    })
 
     add_plain(mut pack, "potion_canister", 1u16, content.ITEM_CONSUME_USE_CLIENT | content.ITEM_NO_CONTAINER_NEST)
-    let _ = pack.set_item_bar(JDT_NS, "potion_canister", COMP_KEY_BAR_VAL, COMP_KEY_BAR_MAX, 1000u32, content.BAR_VIS_NON_EMPTY, content.BAR_COLOR_FIXED_RGB, 0x00D0_40FFu32, content.BAR_FLAG_ROUND_WIDTH)
+    let _ = pack.set_item_bar_def(JDT_NS, "potion_canister", content.ItemBarDef {
+        value_key: COMP_KEY_BAR_VAL.clone(),
+        max_key: COMP_KEY_BAR_MAX.clone(),
+        color_key: COMP_KEY_BAR_COL.clone(),
+        default_max: 1000u64,
+        vis_mode: content.BAR_VIS_NON_EMPTY,
+        color_mode: content.BAR_COLOR_FROM_CUSTOM_DATA,
+        fixed_rgb: 0x00D0_40FFu32,
+        flags: content.BAR_FLAG_ROUND_WIDTH,
+    })
 
     pack.add_item_in_tab(JDT_NS, "polymorphic_wand", mk_item(1u16, 200u32, content.ITEM_PLAIN, 0.0f32, 0.0f32, 0.0f32, 0u8, 0u16, 0u64, content.ITEM_FIREPROOF | use_fl), JDT_NS, JDT_TAB_PATH)
+    let pw_ex: content.ItemExtras = content.item_extras_empty()
+    pw_ex.flags = content.MITX_FLAG_ITEM_ENTITY_FLUID_EVENT
+    let _ = pack.set_item_extras(JDT_NS, "polymorphic_wand", pw_ex)
+    set_fluid_bar2(mut pack, "polymorphic_wand", 2000u64, 0x00FF_55CCu32)
 
     pack.add_item_in_tab(JDT_NS, "polymorphic_wand_v2", mk_item(1u16, 0u32, content.ITEM_PLAIN, 0.0f32, 0.0f32, 0.0f32, 0u8, 0u16, 1000000u64, content.ITEM_FIREPROOF | use_fl), JDT_NS, JDT_TAB_PATH)
     set_fe_bar(mut pack, "polymorphic_wand_v2", 1000000u32)
+    set_fluid_bar2(mut pack, "polymorphic_wand_v2", 8000u64, 0x00FF_55CCu32)
 
-    // 12. 4 smithing upgrade templates.
-    add_plain(mut pack, "template_ferricore", 64u16, 0u32)
-    add_plain(mut pack, "template_blazegold", 64u16, 0u32)
-    add_plain(mut pack, "template_celestigem", 64u16, 0u32)
-    add_plain(mut pack, "template_eclipsealloy", 64u16, 0u32)
+    // 12. 4 smithing upgrade templates (native SmithingTemplateItem via MSMT).
+    add_smithing_template(mut pack, "ferricore", "minecraft:container/slot/ingot")
+    add_smithing_template(mut pack, "blazegold", "minecraft:container/slot/ingot")
+    add_smithing_template(mut pack, "celestigem", "minecraft:container/slot/diamond")
+    add_smithing_template(mut pack, "eclipsealloy", "minecraft:container/slot/ingot")
 
     // 13. 22 tools (exact GooTier stats).
     reg_tool_tier(mut pack, "ferricore", 500u32, 7.0f32, 2.5f32, 2u8, 15u16, false, 0u32, false)
@@ -630,10 +721,10 @@ pub fn register_content(mut pack: content.ContentPackBuilder) {
     reg_tool_tier(mut pack, "eclipsealloy", 2561u32, 16.0f32, 5.0f32, 4u8, 25u16, true, 500000u32, true)
 
     // 14. 4 bows.
-    add_bow(mut pack, "bow_ferricore", 250u32, false, 0u32)
-    add_bow(mut pack, "bow_blazegold", 450u32, true, 0u32)
-    add_bow(mut pack, "bow_celestigem", 450u32, true, 10000u32)
-    add_bow(mut pack, "bow_eclipsealloy", 450u32, true, 500000u32)
+    add_bow(mut pack, "bow_ferricore", 250u32, false, 0u32, 20u16, false)
+    add_bow(mut pack, "bow_blazegold", 450u32, true, 0u32, 17u16, true)
+    add_bow(mut pack, "bow_celestigem", 450u32, true, 10000u32, 14u16, false)
+    add_bow(mut pack, "bow_eclipsealloy", 450u32, true, 500000u32, 10u16, false)
 
     // 15. 16 armor pieces (exact ArmorTiers stats).
     reg_armor_tier(mut pack, "ferricore", 15u32, 2.0f32, 6.0f32, 5.0f32, 2.0f32, 0.0f32, 0.0f32, 9u16, "minecraft:item.armor.equip_iron", false, 0u32)
@@ -652,13 +743,38 @@ pub fn register_content(mut pack: content.ContentPackBuilder) {
         ab += 1u8
     }
 
-    // 17. Entities (at most 1 ENT_NON_LIVING until GAP-EXP-00 lands).
+    // 17. All 8 entities.
+    let nl_fl: u32 = content.ENT_NON_LIVING | content.ENT_NO_PHYSICS | content.ENT_NO_GRAVITY | content.ENT_INVULNERABLE | content.ENT_FIRE_IMMUNE | content.ENT_SUMMONABLE
     pack.add_entity(JDT_NS, "portal_entity", content.EntityDef {
         id_hash: 0u64, name_off: 0u32, name_len: 0u32,
         width: 1.0f32, height: 2.0f32, eye_height: 1.0f32,
         max_hp: 1.0f32, move_speed: 0.0f32, attack_dmg: 0.0f32, armor: 0.0f32,
         tracking_range: 10u16, update_interval: 10u8, spawn_group: content.SPAWN_MISC,
-        flags: content.ENT_NON_LIVING | content.ENT_NO_PHYSICS | content.ENT_NO_GRAVITY | content.ENT_INVULNERABLE | content.ENT_FIRE_IMMUNE,
+        flags: nl_fl,
+        model_id: 0u32,
+    })
+    pack.add_entity(JDT_NS, "time_wand_entity", content.EntityDef {
+        id_hash: 0u64, name_off: 0u32, name_len: 0u32,
+        width: 0.1f32, height: 0.1f32, eye_height: 0.05f32,
+        max_hp: 1.0f32, move_speed: 0.0f32, attack_dmg: 0.0f32, armor: 0.0f32,
+        tracking_range: 8u16, update_interval: 10u8, spawn_group: content.SPAWN_MISC,
+        flags: nl_fl,
+        model_id: 0u32,
+    })
+    pack.add_entity(JDT_NS, "paradox_entity", content.EntityDef {
+        id_hash: 0u64, name_off: 0u32, name_len: 0u32,
+        width: 1.0f32, height: 1.0f32, eye_height: 0.5f32,
+        max_hp: 1.0f32, move_speed: 0.0f32, attack_dmg: 0.0f32, armor: 0.0f32,
+        tracking_range: 10u16, update_interval: 10u8, spawn_group: content.SPAWN_MISC,
+        flags: nl_fl,
+        model_id: 0u32,
+    })
+    pack.add_entity(JDT_NS, "justdireareaeffectcloud", content.EntityDef {
+        id_hash: 0u64, name_off: 0u32, name_len: 0u32,
+        width: 6.0f32, height: 0.5f32, eye_height: 0.25f32,
+        max_hp: 1.0f32, move_speed: 0.0f32, attack_dmg: 0.0f32, armor: 0.0f32,
+        tracking_range: 10u16, update_interval: 10u8, spawn_group: content.SPAWN_MISC,
+        flags: nl_fl,
         model_id: 0u32,
     })
     pack.add_entity(JDT_NS, "decoy_entity", content.EntityDef {
@@ -666,18 +782,18 @@ pub fn register_content(mut pack: content.ContentPackBuilder) {
         width: 0.6f32, height: 1.8f32, eye_height: 1.62f32,
         max_hp: 20.0f32, move_speed: 0.0f32, attack_dmg: 0.0f32, armor: 0.0f32,
         tracking_range: 8u16, update_interval: 2u8, spawn_group: content.SPAWN_MISC,
-        flags: content.ENT_SUMMONABLE,
+        flags: content.ENT_SUMMONABLE | content.ENT_MOB_RENDERER,
         model_id: 0u32,
     })
     pack.add_entity(JDT_NS, "creature_catcher", content.EntityDef {
         id_hash: 0u64, name_off: 0u32, name_len: 0u32,
         width: 0.25f32, height: 0.25f32, eye_height: 0.125f32,
         max_hp: 1.0f32, move_speed: 0.0f32, attack_dmg: 0.0f32, armor: 0.0f32,
-        tracking_range: 4u16, update_interval: 10u8, spawn_group: content.SPAWN_MISC,
+        tracking_range: 4u16, update_interval: 2u8, spawn_group: content.SPAWN_MISC,
         flags: 0u32,
         model_id: 0u32,
     })
-    let _ = pack.set_entity_thrown_item(JDT_NS, "creature_catcher", jdt_hash("creaturecatcher"), 0.0f32, 0u64, 0u8, 0.03f32)
+    let _ = pack.set_entity_thrown_weapon(JDT_NS, "creature_catcher", jdt_hash("creaturecatcher"), 0.0f32, 0u64, content.PROJ_RENDER_SPIN_PITCH, 0.85f32, 0.8f32, 20.0f32, 0u8)
     pack.add_entity(JDT_NS, "portal_projectile", content.EntityDef {
         id_hash: 0u64, name_off: 0u32, name_len: 0u32,
         width: 0.25f32, height: 0.25f32, eye_height: 0.125f32,
@@ -686,7 +802,16 @@ pub fn register_content(mut pack: content.ContentPackBuilder) {
         flags: content.ENT_NO_GRAVITY,
         model_id: 0u32,
     })
-    let _ = pack.set_entity_thrown_item(JDT_NS, "portal_projectile", jdt_hash("portal_fluid_catalyst"), 0.0f32, 0u64, 0u8, 0.0f32)
+    let _ = pack.set_entity_thrown_weapon(JDT_NS, "portal_projectile", jdt_hash("portal_fluid_catalyst"), 0.0f32, 0u64, content.PROJ_RENDER_SPIN_YAW_FLAT, 0.7f32, 1.0f32, 35.0f32, content.ENT_BASE_FLAG_NO_GRAVITY)
+    pack.add_entity(JDT_NS, "justdirearrow", content.EntityDef {
+        id_hash: 0u64, name_off: 0u32, name_len: 0u32,
+        width: 0.5f32, height: 0.5f32, eye_height: 0.13f32,
+        max_hp: 1.0f32, move_speed: 0.0f32, attack_dmg: 0.0f32, armor: 0.0f32,
+        tracking_range: 4u16, update_interval: 2u8, spawn_group: content.SPAWN_MISC,
+        flags: 0u32,
+        model_id: 0u32,
+    })
+    let _ = pack.set_entity_arrow(JDT_NS, "justdirearrow", full_hash("minecraft:arrow"), 2.0f32, 0u64, "", 0.6f32, content.ENT_BASE_FLAG_TICK_HOOK)
 
     // 18. 4 sounds.
     add_snd(mut pack, "beep", "sound.justdirethings.beep")

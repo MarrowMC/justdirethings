@@ -1,0 +1,9 @@
+{
+  "type": "marrow:custom_smithing",
+  "id": "justdirethings:ability",
+  "base": "justdirethings:eclipsealloy_axe",
+  "addition": "justdirethings:upgrade_dropteleport",
+  "result": {
+    "id": "justdirethings:eclipsealloy_axe"
+  }
+}

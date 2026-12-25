@@ -69,8 +69,9 @@ pub fn build_jdt_tooltip_lines(h: u64, meta_id: u32, cfg: JdtConfig, shift_down:
     let is_wr: bool = h == jdt_hash("ferricore_wrench")
     let is_tot: bool = h == jdt_hash("totem_of_death_recall")
     let is_cop: bool = h == jdt_hash("machinesettingscopier")
+    let is_cc: bool = h == jdt_hash("creaturecatcher")
     let is_tog: bool = item_is_toggleable(h)
-    if max_fe == 0i32 && max_fl == 0i32 && !is_fc && !is_pc && !is_wr && !is_tot && !is_cop && !is_tog {
+    if max_fe == 0i32 && max_fl == 0i32 && !is_fc && !is_pc && !is_wr && !is_tot && !is_cop && !is_cc && !is_tog {
         return out
     }
 
@@ -105,6 +106,30 @@ pub fn build_jdt_tooltip_lines(h: u64, meta_id: u32, cfg: JdtConfig, shift_down:
     }
     if is_pc {
         out.push(("Potion: ${fmt_int(d.potion_mb.to_i64())} / ${POTION_CANISTER_MAX_MB} mB", TT_AQUA))
+        if d.potion_mb > 0i32 && !d.potion_name.is_empty() {
+            let pcol: u32 = ((d.potion_rgb & 0x00FF_FFFFu32) << 8u32) | 0xFFu32
+            let lvl: u32 = d.potion_amp.to_u32() + 1u32
+            let secs: i32 = if d.potion_duration > 0i32 { d.potion_duration / 20i32 } else { 0i32 }
+            let extra: str = if secs > 0i32 { " (Lv ${lvl}, ${secs}s)" } else if d.potion_effect_hash != 0u64 { " (Lv ${lvl}, Instant)" } else { "" }
+            out.push((" ${d.potion_name}${extra}", pcol))
+        }
+    }
+    if is_cc {
+        if d.cap_type_hash != 0u64 {
+            let nm: str = if d.cap_name.is_empty() { "Creature" } else { d.cap_name.clone() }
+            out.push(("Captured: ${nm}", TT_GREEN))
+            out.push(("Right-click to throw and release", TT_GRAY))
+        } else {
+            out.push(("Empty (Right-click to throw and capture)", TT_GRAY))
+        }
+    }
+    if h == jdt_hash("polymorphic_wand_v2") {
+        if d.cap_type_hash != 0u64 {
+            let nm: str = if d.cap_name.is_empty() { "Creature" } else { d.cap_name.clone() }
+            out.push(("Target Mob: ${nm}", TT_YELLOW))
+        } else {
+            out.push(("Sneak+RMB a mob to save target", TT_GRAY))
+        }
     }
     if (is_wr || is_tot || d.has_ability(h, AB_DROPTELEPORT)) && d.has_bound {
         out.push(("Bound: dim ${d.bound_pos.dim} [${d.bound_pos.x}, ${d.bound_pos.y}, ${d.bound_pos.z}]", TT_YELLOW))

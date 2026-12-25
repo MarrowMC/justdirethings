@@ -109,6 +109,17 @@ pub fn machine_accepts_item(kind: MachineKind, item_hash: u64) -> bool {
     true
 }
 
+/// Live variant of `machine_accepts_item` that honors arbitrary `COOKING_FUEL` items via `WorldRead.item_fuel_info`.
+pub fn machine_accepts_item_live(dim: i32, kind: MachineKind, item_hash: u64, meta_id: u32) -> bool needs { marrow.WorldRead } {
+    if item_hash == 0u64 || meta_id == marrow.META_ID_INVALID { return false }
+    if kind == .GeneratorT1 {
+        if item_hash == jdt_hash("fuel_canister") { return true }
+        let (bt, _m, _r): (i32, i32, u64) = fuel_info_live(dim, item_hash, meta_id)
+        return bt > 0i32
+    }
+    machine_accepts_item(kind, item_hash)
+}
+
 /// Returns `true` when `kind` accepts `fk` into its fluid tank.
 @budget(max_heap_allocs: 0)
 pub fn machine_accepts_fluid(kind: MachineKind, fk: FluidKind) -> bool {
@@ -232,7 +243,7 @@ priv fn pb_handle_player_accessor(req: marrow.PortIoRequest, m: MachineNode) -> 
         return false
     }
     if req.op == marrow.PORT_IO_OP_INSERT {
-        if req.resource_hash == 0u64 || req.amount <= 0i64 {
+        if req.resource_hash == 0u64 || req.meta_id == marrow.META_ID_INVALID || req.amount <= 0i64 {
             let _ = marrow.port_io_reply_amount(0i64)
             return false
         }
@@ -265,11 +276,13 @@ priv fn pb_handle_player_accessor(req: marrow.PortIoRequest, m: MachineNode) -> 
         return !req.simulate && moved > 0i64
     }
     if req.op == marrow.PORT_IO_OP_EXTRACT {
-        if req.amount <= 0i64 {
+        if req.amount <= 0i64 || (req.resource_hash != 0u64 && req.meta_id == marrow.META_ID_INVALID) {
             let _ = marrow.port_io_reply_amount(0i64)
             return false
         }
         let left: i64 = req.amount
+        let lock_h: u64 = req.resource_hash
+        let lock_m: u32 = req.meta_id
         let sl: u16 = s0
         while sl < s1 && left > 0i64 {
             if req.slot_start != marrow.PORT_IO_SLOT_ANY && (sl - s0).to_u32() != req.slot_start {
@@ -277,7 +290,9 @@ priv fn pb_handle_player_accessor(req: marrow.PortIoRequest, m: MachineNode) -> 
                 continue
             }
             let cur: JdtStack = stack_from_handle(marrow.WorldRead.player_slot_get(pid, sl))
-            if !cur.is_empty() && (req.resource_hash == 0u64 || (cur.item_hash == req.resource_hash && cur.meta_id == req.meta_id)) {
+            if !cur.is_empty() && cur.is_valid() && (lock_h == 0u64 || (cur.item_hash == lock_h && cur.meta_id == lock_m)) {
+                lock_h = cur.item_hash
+                lock_m = cur.meta_id
                 let take: i64 = if left < cur.count.to_i64() { left } else { cur.count.to_i64() }
                 let rem: u32 = (cur.count.to_i64() - take).to_u32()
                 let next: JdtStack = if rem == 0u32 { JdtStack.empty() } else { JdtStack { item_hash: cur.item_hash, count: rem, meta_id: cur.meta_id } }
@@ -486,21 +501,48 @@ pub fn handle_port_io(req: marrow.PortIoRequest, mut w: JdtWorld, cfg: JdtConfig
             return false
         }
         if req.op == marrow.PORT_IO_OP_INSERT {
-            if !machine_accepts_item(kind, req.resource_hash) || req.amount <= 0i64 {
+            if req.meta_id == marrow.META_ID_INVALID || !machine_accepts_item_live(req.dim, kind, req.resource_hash, req.meta_id) || req.amount <= 0i64 {
                 let _ = marrow.port_io_reply_amount(0i64)
                 return false
             }
             let ms: u32 = live_max_stack(req.resource_hash, req.meta_id)
-            let moved: i64 = slots_insert(mut w.machines[mi].items, req.resource_hash, req.meta_id, req.amount, ms, req.simulate)
+            let moved: i64 = if req.slot_start != marrow.PORT_IO_SLOT_ANY {
+                let si: u64 = req.slot_start.to_u64()
+                if si >= total {
+                    0i64
+                } else {
+                    let cur: JdtStack = w.machines[mi].items[si]
+                    if cur.is_empty() {
+                        let put: i64 = if req.amount < ms.to_i64() { req.amount } else { ms.to_i64() }
+                        if !req.simulate && put > 0i64 {
+                            w.machines[mi].items[si] = JdtStack { item_hash: req.resource_hash, count: put.to_u32(), meta_id: req.meta_id }
+                        }
+                        put
+                    } else if cur.item_hash == req.resource_hash && cur.meta_id == req.meta_id && cur.count < ms {
+                        let room: i64 = (ms - cur.count).to_i64()
+                        let put: i64 = if req.amount < room { req.amount } else { room }
+                        if !req.simulate && put > 0i64 {
+                            w.machines[mi].items[si].count = (cur.count.to_i64() + put).to_u32()
+                        }
+                        put
+                    } else {
+                        0i64
+                    }
+                }
+            } else {
+                slots_insert(mut w.machines[mi].items, req.resource_hash, req.meta_id, req.amount, ms, req.simulate)
+            }
             let _ = marrow.port_io_reply_amount(moved)
             return !req.simulate && moved > 0i64
         }
         if req.op == marrow.PORT_IO_OP_EXTRACT {
-            if req.amount <= 0i64 {
+            if req.amount <= 0i64 || (req.resource_hash != 0u64 && req.meta_id == marrow.META_ID_INVALID) {
                 let _ = marrow.port_io_reply_amount(0i64)
                 return false
             }
             let left: i64 = req.amount
+            let lock_h: u64 = req.resource_hash
+            let lock_m: u32 = req.meta_id
             let i: u64 = 0u64
             while i < total && left > 0i64 {
                 if req.slot_start != marrow.PORT_IO_SLOT_ANY && i != req.slot_start.to_u64() {
@@ -508,7 +550,9 @@ pub fn handle_port_io(req: marrow.PortIoRequest, mut w: JdtWorld, cfg: JdtConfig
                     continue
                 }
                 let cur: JdtStack = w.machines[mi].items[i]
-                if !cur.is_empty() && (req.resource_hash == 0u64 || (cur.item_hash == req.resource_hash && cur.meta_id == req.meta_id)) {
+                if !cur.is_empty() && cur.is_valid() && (lock_h == 0u64 || (cur.item_hash == lock_h && cur.meta_id == lock_m)) {
+                    lock_h = cur.item_hash
+                    lock_m = cur.meta_id
                     let take: i64 = if left < cur.count.to_i64() { left } else { cur.count.to_i64() }
                     if !req.simulate {
                         let rem: u32 = (cur.count.to_i64() - take).to_u32()

@@ -1,0 +1,9 @@
+{
+  "type": "marrow:custom_smithing",
+  "id": "justdirethings:ability",
+  "base": "justdirethings:blazegold_chestplate",
+  "addition": "justdirethings:upgrade_extinguish",
+  "result": {
+    "id": "justdirethings:blazegold_chestplate"
+  }
+}
