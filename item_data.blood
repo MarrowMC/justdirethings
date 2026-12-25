@@ -7,7 +7,7 @@ namespace justdirethings
 /// Wire magic for `justdirethings:data` (`"JDTD"` LE).
 priv const ID_MAGIC: u32 = 0x4454_444Au32
 /// Wire version for `justdirethings:data`.
-priv const ID_VERSION: u8 = 2u8
+priv const ID_VERSION: u8 = 3u8
 
 /// One saved destination in `portalgun_v2`.
 pub struct PortalFavorite {
@@ -386,7 +386,7 @@ pub fn encode_item_data(d: JdtItemData) -> Vec<u8> {
     if (flags & 16u8) != 0u8 {
         b.push_u64_le(d.cap_type_hash)
         bw_str(mut b, d.cap_name, 64u64)
-        bw_str(mut b, d.cap_snbt, MAX_CAPTURED_SNBT_BYTES)
+        bw_str32(mut b, d.cap_snbt, MAX_CAPTURED_SNBT_BYTES)
     }
     if (flags & 32u8) != 0u8 {
         b.push_u64_le(d.potion_hash)
@@ -407,7 +407,7 @@ pub fn decode_item_data(src: [u8]) -> Option<JdtItemData> {
     let r: ByteReader = ByteReader.new()
     if r.u32(src) != ID_MAGIC { return .None }
     let ver: u8 = r.u8(src)
-    if ver != 1u8 && ver != ID_VERSION { return .None }
+    if ver < 1u8 || ver > ID_VERSION { return .None }
     let flags: u8 = r.u8(src)
     let d: JdtItemData = JdtItemData.default()
     d.enabled = (flags & 1u8) != 0u8
@@ -492,7 +492,7 @@ pub fn decode_item_data(src: [u8]) -> Option<JdtItemData> {
         if (flags & 16u8) != 0u8 {
             d.cap_type_hash = r.u64(src)
             d.cap_name = r.str_bounded(src, 64u64)
-            d.cap_snbt = r.str_bounded(src, MAX_CAPTURED_SNBT_BYTES)
+            d.cap_snbt = if ver >= 3u8 { r.str_bounded32(src, MAX_CAPTURED_SNBT_BYTES) } else { r.str_bounded(src, 65535u64) }
         }
         if (flags & 32u8) != 0u8 {
             d.potion_hash = r.u64(src)
@@ -590,9 +590,23 @@ pub fn build_item_mcp1_overlay(item_hash: u64, d: JdtItemData, cfg: JdtConfig) -
     } else if item_hash == jdt_hash("totem_of_death_recall") {
         let bv: [u8; 8] = u64_le_bytes(if d.has_bound { 1u64 } else { 0u64 })
         patch.set_key(COMP_KEY_BAR_VAL, bv)
-    } else if item_hash == jdt_hash("creaturecatcher") {
-        let bv: [u8; 8] = u64_le_bytes(if d.cap_type_hash != 0u64 { 1u64 } else { 0u64 })
-        patch.set_key(COMP_KEY_BAR_VAL, bv)
+    } else if item_hash == jdt_hash("creaturecatcher") && d.cap_type_hash != 0u64 {
+        let slen: u64 = d.cap_snbt.len()
+        if slen >= 8u64 && slen <= MAX_PREVIEW_SNBT_BYTES
+            && d.cap_snbt.byte(0u64) == 123u8
+            && d.cap_snbt.byte(slen - 1u64) == 125u8
+            && d.cap_snbt.contains("id:") {
+            let pb: Vec<u8> = Vec.with_capacity<u8>(slen)
+            let pi: u64 = 0u64
+            while pi < slen {
+                pb.push(d.cap_snbt.byte(pi))
+                pi += 1u64
+            }
+            patch.set_key(COMP_KEY_ENTITY_PREVIEW, pb.view_of())
+        } else {
+            let hb: [u8; 8] = u64_le_bytes(d.cap_type_hash)
+            patch.set_key(COMP_KEY_ENTITY_PREVIEW, hb)
+        }
     }
     if item_has_secondary_fluid_bar(item_hash) {
         let max_fl: i32 = item_max_fluid(item_hash, cfg)
@@ -659,9 +673,9 @@ priv fn custom_model_snbt(item_hash: u64, d: JdtItemData, cfg: JdtConfig) -> str
     }
     if item_hash == jdt_hash("creaturecatcher") {
         if d.cap_type_hash != 0u64 {
-            return "{\"minecraft:custom_model_data\":{flags:[1b]},\"minecraft:max_stack_size\":1,\"minecraft:enchantment_glint_override\":true}"
+            return "{\"minecraft:custom_model_data\":{flags:[1b]},\"minecraft:max_stack_size\":1}"
         }
-        return "{\"minecraft:custom_model_data\":{flags:[0b]},\"!minecraft:max_stack_size\":{},\"!minecraft:enchantment_glint_override\":{}}"
+        return "{\"minecraft:custom_model_data\":{flags:[0b]},\"!minecraft:max_stack_size\":{}}"
     }
     if item_has_active_model(item_hash) {
         return if d.enabled {

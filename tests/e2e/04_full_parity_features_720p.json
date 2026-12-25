@@ -3825,7 +3825,7 @@
       "path": "/act",
       "body": {
         "type": "cmd",
-        "text": "/execute if items entity @p hotbar.2 justdirethings:creaturecatcher[minecraft:enchantment_glint_override=true] run setblock -10 60 -20 minecraft:emerald_block"
+        "text": "/execute if items entity @p hotbar.2 justdirethings:creaturecatcher[minecraft:max_stack_size=1] run setblock -10 60 -20 minecraft:emerald_block"
       }
     },
     {

@@ -413,7 +413,7 @@ pub fn smoke_output_live(dim: i32, item_hash: u64, meta_id: u32) -> Option<JdtSt
 /// Returns `true` if `type_hash` is denied from `CreatureCatcher` capture.
 pub fn is_creature_catcher_denied(type_hash: u64) -> bool needs { marrow.Data } {
     type_hash == 0u64
-        || type_hash == full_hash("minecraft:player")
+        || marrow.is_forbidden_spawn_entity_hash(type_hash)
         || type_hash == full_hash("minecraft:ender_dragon")
         || type_hash == full_hash("minecraft:item")
         || type_hash == full_hash("minecraft:experience_orb")
@@ -431,7 +431,7 @@ pub fn is_no_ai_denied(type_hash: u64) -> bool needs { marrow.Data } {
 /// Returns `true` if `type_hash` is denied from `PolymorphicWandV2` target capture.
 pub fn is_polymorph_target_denied(type_hash: u64) -> bool needs { marrow.Data } {
     type_hash == 0u64
-        || type_hash == full_hash("minecraft:player")
+        || marrow.is_forbidden_spawn_entity_hash(type_hash)
         || type_hash == full_hash("minecraft:ender_dragon")
         || type_hash == full_hash("minecraft:wither")
         || type_hash == full_hash("minecraft:warden")
@@ -441,7 +441,7 @@ pub fn is_polymorph_target_denied(type_hash: u64) -> bool needs { marrow.Data } 
 /// Returns `true` if `type_hash` is denied from `ParadoxMachine` entity snapshot.
 pub fn is_paradox_entity_denied(type_hash: u64) -> bool needs { marrow.Data } {
     type_hash == 0u64
-        || type_hash == full_hash("minecraft:player")
+        || marrow.is_forbidden_spawn_entity_hash(type_hash)
         || type_hash == full_hash("minecraft:item")
         || type_hash == full_hash("minecraft:experience_orb")
         || type_hash == full_hash("minecraft:ender_dragon")
@@ -594,7 +594,11 @@ pub fn read_entity_snbt_bounded(eid: ai.EntityId, flags: u32) -> Option<str> nee
     let n: i64 = marrow.WorldRead.entity_save_nbt(eid, flags, mut buf.view_of_mut())
     if n <= 0i64 || n.to_u64() > MAX_CAPTURED_SNBT_BYTES { return .None }
     let sl: [u8] = buf[0u64..n.to_u64()]
-    try { .Some(std.text.from_utf8_slice(sl)?) } catch { std.Malformed { .. } => .None }
+    let opt: Option<str> = try { .Some(std.text.from_utf8_slice(sl)?) } catch { std.Malformed { .. } => .None }
+    match opt {
+        .Some(s) => if marrow.entity_snbt_lexical_bounds_ok(s) { .Some(move s) } else { .None },
+        .None => .None,
+    }
 }
 
 /// Reads an entity's plain display name (up to 64 UTF-8 bytes).

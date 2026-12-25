@@ -32,8 +32,12 @@ pub const COMP_KEY_BAR_COL: str = "justdirethings:bar_col"
 pub const COMP_KEY_BAR2_VAL: str = "justdirethings:bar2_val"
 /// 8-byte LE `MCP1` key read by `MITD` v2 secondary item fill bars (capacity).
 pub const COMP_KEY_BAR2_MAX: str = "justdirethings:bar2_max"
-/// Maximum captured entity SNBT bytes stored in `JdtItemData` (fits under `SNBT_MAX_BYTES = 16384`).
-pub const MAX_CAPTURED_SNBT_BYTES: u64 = 16000u64
+/// Canonical `MCP1` key read by the declarative `marrow:entity_item` `SpecialModelRenderer`.
+pub const COMP_KEY_ENTITY_PREVIEW: str = "marrow:entity_preview"
+/// Maximum captured entity SNBT bytes stored in `JdtItemData` and `ParadoxMachine` (matches `marrow.ENTITY_SAVE_SNBT_MAX_BYTES = 65536`).
+pub const MAX_CAPTURED_SNBT_BYTES: u64 = marrow.ENTITY_SAVE_SNBT_MAX_BYTES
+/// Upper bound for embedding full SNBT in `marrow:entity_preview` (larger captures store the 8-byte type hash).
+pub const MAX_PREVIEW_SNBT_BYTES: u64 = 8192u64
 
 /// Network channel name for JDT C2S and S2C packets.
 pub const JDT_NET_CHANNEL: str = "justdirethings:main"

@@ -2,6 +2,27 @@
 
 All notable changes to the unofficial Marrow port of Just Dire Things are documented here.
 
+## 2026-12-26 v0.0.2
+
+### Highlights
+
+- **Miniature 3D Mob Icons in Creature Catcher**: Filled `Creature Catcher` items now render the actual captured 3D mob (including color and variant NBT such as dyed sheep) inside the cage across hotbar, inventory, and held views using `marrow:entity_item`, closing the last remaining parity deferral ([MarrowMC/marrow#906](https://github.com/MarrowMC/marrow/issues/906)).
+- **Full 64 KiB Entity Capture and Restore**: `Creature Catcher`, `Polymorphic Wand V2`, and `Paradox Machine` now capture and respawn entity SNBT snapshots up to `65,536` bytes (up from `16,000` bytes), supporting villagers with full trade lists and chested donkeys or mules ([MarrowMC/marrow#907](https://github.com/MarrowMC/marrow/issues/907)).
+
+### UI, Rendering & Audio
+
+#### Improvements
+
+- Replaced the placeholder `creaturecatcher_filled` stasis-core model and enchantment glint with a `minecraft:composite` + `minecraft:special` `marrow:entity_item` model over `creaturecatcher_base`, keeping the `Captured: <name>` tooltip and the in-world 3D release preview on the targeted block face.
+- Wrote `marrow:entity_preview` into filled `Creature Catcher` `MCP1` patches (full UTF-8 SNBT for snapshots up to `8,192` bytes so mob variants and colors show, or a compact 8-byte entity type hash for larger snapshots).
+
+### Content, Machines & Gameplay
+
+#### Improvements
+
+- Raised `MAX_CAPTURED_SNBT_BYTES` from `16,000` to `marrow.ENTITY_SAVE_SNBT_MAX_BYTES` (`65,536` bytes) with `u32`-length-prefixed SNBT encoding (`JdtItemData` v3 and `JdtWorld` v3, still reading v1/v2 item data and v2 world saves) so exact 64 KiB snapshots never truncate.
+- Added `marrow.entity_snbt_lexical_bounds_ok` validation on capture and `marrow.is_forbidden_spawn_entity_hash` checks to `Creature Catcher`, `Polymorphic Wand V2`, and `Paradox Machine` deny lists so unspawnable entities are refused without despawning.
+
 ## 2026-12-26 v0.0.1
 
 ### Highlights
