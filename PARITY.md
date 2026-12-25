@@ -1,7 +1,8 @@
 # Just Dire Things Parity Manifest (`PARITY.md`)
 
 - **Upstream:** `Direwolf20-MC/JustDireThings` (`main`, `mod_version=1.6.11`, MC `26.1.2`, commit `596d7800b2f05662cbb7b8d199555ea1d79c03e5`, MIT)
-- **Target:** Standalone Marrow (`marrow 0.3.10`, `snap-ea87bda8`, `SDK_SCHEMA_HASH = 0xAB1CF759741AB108`), Blood `0.0.22`, unmodified vanilla Minecraft `26.4.1`
+- **Target:** Standalone Marrow (`sdk: "^0.3.9"`), Blood `0.0.23`, unmodified vanilla Minecraft `26.4.1`
+- **Verified snapshot:** `snap-ea87bda8` (`marrow 0.3.10`, `SDK_SCHEMA_HASH = 0xAB1CF759741AB108`)
 - **Resource namespace:** `justdirethings` (exact upstream match)
 - **Gate status:** `SHIPPED` (`v0.0.2`, 100% applicable functional and visual parity; zero stubs, zero fake fallbacks, zero deferrals)
 
