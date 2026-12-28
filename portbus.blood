@@ -40,8 +40,12 @@ pub fn portbus_publish_machine(mut eps: Vec<JdtPortEp>, m: MachineNode, cfg: Jdt
     }
     let fcap: i32 = cfg.machine_max_mb(m.kind)
     if fcap > 0i32 || m.kind == .ExperienceHolder {
-        let c: i64 = if m.kind == .ExperienceHolder { 0x7FFF_FFFFi64 } else { fcap.to_i64() }
-        pb_reg(mut eps, m.pos, marrow.PORT_DOMAIN_FLUID, marrow.PORT_ACCESS_BOTH, c)
+        let cap_mb: i64 = if m.kind == .ExperienceHolder {
+            0x7FFF_FFFFi64 * MB_PER_XP.to_i64()
+        } else {
+            fcap.to_i64()
+        }
+        pb_reg(mut eps, m.pos, marrow.PORT_DOMAIN_FLUID, marrow.PORT_ACCESS_BOTH, resource.mb_to_units_sat(cap_mb))
     }
     if sp.has_energy {
         let acc: u8 = if sp.is_generator { marrow.PORT_ACCESS_EXTRACT } else { marrow.PORT_ACCESS_BOTH }
@@ -205,7 +209,9 @@ priv fn pa_slot_range(group: u8) -> (u16, u16) {
 
 priv fn pb_handle_player_accessor(req: marrow.PortIoRequest, m: MachineNode) -> bool needs { marrow.WorldRead, marrow.WorldWrite } {
     let pid: u32 = find_online_player_by_uuid(m.owner_hi, m.owner_lo)
-    let fidx: u64 = if req.face <= 5u8 { req.face.to_u64() } else { 0u64 }
+    // PlayerAccessor registers on FACE_NONE, so inspect the caller's query_face first.
+    let side: u8 = if req.query_face <= 5u8 { req.query_face } else if req.face <= 5u8 { req.face } else { 0u8 }
+    let fidx: u64 = side.to_u64()
     let (s0, s1): (u16, u16) = pa_slot_range(m.pa_sides[fidx])
     if pid == 0u32 || s1 <= s0 {
         if req.op == marrow.PORT_IO_OP_QUERY {
@@ -374,12 +380,15 @@ pub fn handle_port_io(req: marrow.PortIoRequest, mut w: JdtWorld, cfg: JdtConfig
     if req.domain == marrow.PORT_DOMAIN_FLUID {
         if kind == .ExperienceHolder {
             let xph: u64 = full_hash(fluid_registry_id(.Xp))
-            let cur_mb: i64 = clamp_i64(w.machines[mi].exp.to_i64() * MB_PER_XP.to_i64(), 0i64, 0x7FFF_FFFFi64)
+            let mb_per_xp: i64 = MB_PER_XP.to_i64()
+            let cur_xp: i64 = clamp_i64(w.machines[mi].exp.to_i64(), 0i64, 0x7FFF_FFFFi64)
+            let cur_mb: i64 = cur_xp * mb_per_xp
+            let max_mb: i64 = 0x7FFF_FFFFi64 * mb_per_xp
             if req.op == marrow.PORT_IO_OP_QUERY {
                 let v: [marrow.PortSlotView; 1] = [marrow.PortSlotView {
                     resource_hash: if cur_mb > 0i64 { xph } else { 0u64 },
-                    amount: cur_mb,
-                    capacity: 0x7FFF_FFFFi64,
+                    amount: resource.mb_to_units_sat(cur_mb),
+                    capacity: resource.mb_to_units_sat(max_mb),
                     meta_id: 0u32,
                     flags: marrow.PORT_FLAG_DYNAMIC,
                 }]
@@ -387,33 +396,34 @@ pub fn handle_port_io(req: marrow.PortIoRequest, mut w: JdtWorld, cfg: JdtConfig
                 return false
             }
             if req.op == marrow.PORT_IO_OP_INSERT {
-                if req.resource_hash != xph || req.amount < MB_PER_XP.to_i64() {
+                let req_mb: i64 = if req.amount > 0i64 { resource.units_to_mb(req.amount) } else { 0i64 }
+                if req.resource_hash != xph || req_mb < mb_per_xp {
                     let _ = marrow.port_io_reply_amount(0i64)
                     return false
                 }
-                let xp_add: i64 = req.amount / MB_PER_XP.to_i64()
-                let room: i64 = 0x7FFF_FFFFi64 - w.machines[mi].exp.to_i64()
+                let xp_add: i64 = req_mb / mb_per_xp
+                let room: i64 = 0x7FFF_FFFFi64 - cur_xp
                 let fit_xp: i64 = if xp_add < room { xp_add } else { room }
-                let moved_mb: i64 = fit_xp * MB_PER_XP.to_i64()
+                let moved_mb: i64 = fit_xp * mb_per_xp
                 if !req.simulate && fit_xp > 0i64 {
-                    w.machines[mi].exp += fit_xp.to_i32()
+                    w.machines[mi].exp = (cur_xp + fit_xp).to_i32()
                 }
-                let _ = marrow.port_io_reply_amount(moved_mb)
+                let _ = marrow.port_io_reply_amount(resource.mb_to_units_sat(moved_mb))
                 return !req.simulate && fit_xp > 0i64
             }
             if req.op == marrow.PORT_IO_OP_EXTRACT {
-                if (req.resource_hash != 0u64 && req.resource_hash != xph) || req.amount < MB_PER_XP.to_i64() {
+                let req_mb: i64 = if req.amount > 0i64 { resource.units_to_mb(req.amount) } else { 0i64 }
+                if (req.resource_hash != 0u64 && req.resource_hash != xph) || req_mb < mb_per_xp {
                     let _ = marrow.port_io_reply_amount(0i64)
                     return false
                 }
-                let xp_want: i64 = req.amount / MB_PER_XP.to_i64()
-                let avail: i64 = w.machines[mi].exp.to_i64()
-                let take_xp: i64 = if xp_want < avail { xp_want } else { avail }
-                let moved_mb: i64 = take_xp * MB_PER_XP.to_i64()
+                let xp_want: i64 = req_mb / mb_per_xp
+                let take_xp: i64 = if xp_want < cur_xp { xp_want } else { cur_xp }
+                let moved_mb: i64 = take_xp * mb_per_xp
                 if !req.simulate && take_xp > 0i64 {
-                    w.machines[mi].exp -= take_xp.to_i32()
+                    w.machines[mi].exp = (cur_xp - take_xp).to_i32()
                 }
-                let _ = marrow.port_io_reply_amount(moved_mb)
+                let _ = marrow.port_io_reply_amount(resource.mb_to_units_sat(moved_mb))
                 return !req.simulate && take_xp > 0i64
             }
         }
@@ -424,10 +434,11 @@ pub fn handle_port_io(req: marrow.PortIoRequest, mut w: JdtWorld, cfg: JdtConfig
         }
         if req.op == marrow.PORT_IO_OP_QUERY {
             let fk: FluidKind = w.machines[mi].fluid_kind
+            let cur_mb: i64 = if w.machines[mi].fluid_mb > 0i32 { w.machines[mi].fluid_mb.to_i64() } else { 0i64 }
             let v: [marrow.PortSlotView; 1] = [marrow.PortSlotView {
                 resource_hash: if fk == .None { 0u64 } else { full_hash(fluid_registry_id(fk)) },
-                amount: w.machines[mi].fluid_mb.to_i64(),
-                capacity: cap.to_i64(),
+                amount: resource.mb_to_units_sat(cur_mb),
+                capacity: resource.mb_to_units_sat(cap.to_i64()),
                 meta_id: 0u32,
                 flags: marrow.PORT_FLAG_DYNAMIC,
             }]
@@ -436,7 +447,8 @@ pub fn handle_port_io(req: marrow.PortIoRequest, mut w: JdtWorld, cfg: JdtConfig
         }
         if req.op == marrow.PORT_IO_OP_INSERT {
             let fk: FluidKind = fluid_from_hash(req.resource_hash)
-            if !machine_accepts_fluid(kind, fk) || req.amount <= 0i64 {
+            let req_mb: i64 = if req.amount > 0i64 { resource.units_to_mb(req.amount) } else { 0i64 }
+            if !machine_accepts_fluid(kind, fk) || req_mb <= 0i64 {
                 let _ = marrow.port_io_reply_amount(0i64)
                 return false
             }
@@ -444,18 +456,19 @@ pub fn handle_port_io(req: marrow.PortIoRequest, mut w: JdtWorld, cfg: JdtConfig
                 let _ = marrow.port_io_reply_amount(0i64)
                 return false
             }
-            let space: i64 = (cap - w.machines[mi].fluid_mb).to_i64()
-            let put: i64 = if space <= 0i64 { 0i64 } else if req.amount < space { req.amount } else { space }
-            if !req.simulate && put > 0i64 {
+            let space_mb: i64 = cap.to_i64() - w.machines[mi].fluid_mb.to_i64()
+            let put_mb: i64 = if space_mb <= 0i64 { 0i64 } else if req_mb < space_mb { req_mb } else { space_mb }
+            if !req.simulate && put_mb > 0i64 {
                 w.machines[mi].fluid_kind = fk
-                w.machines[mi].fluid_mb += put.to_i32()
+                w.machines[mi].fluid_mb += put_mb.to_i32()
             }
-            let _ = marrow.port_io_reply_amount(put)
-            return !req.simulate && put > 0i64
+            let _ = marrow.port_io_reply_amount(resource.mb_to_units_sat(put_mb))
+            return !req.simulate && put_mb > 0i64
         }
         if req.op == marrow.PORT_IO_OP_EXTRACT {
             let cur_fk: FluidKind = w.machines[mi].fluid_kind
-            if cur_fk == .None || w.machines[mi].fluid_mb <= 0i32 || req.amount <= 0i64 {
+            let req_mb: i64 = if req.amount > 0i64 { resource.units_to_mb(req.amount) } else { 0i64 }
+            if cur_fk == .None || w.machines[mi].fluid_mb <= 0i32 || req_mb <= 0i64 {
                 let _ = marrow.port_io_reply_amount(0i64)
                 return false
             }
@@ -463,14 +476,14 @@ pub fn handle_port_io(req: marrow.PortIoRequest, mut w: JdtWorld, cfg: JdtConfig
                 let _ = marrow.port_io_reply_amount(0i64)
                 return false
             }
-            let avail: i64 = w.machines[mi].fluid_mb.to_i64()
-            let take: i64 = if req.amount < avail { req.amount } else { avail }
-            if !req.simulate && take > 0i64 {
-                w.machines[mi].fluid_mb -= take.to_i32()
+            let avail_mb: i64 = w.machines[mi].fluid_mb.to_i64()
+            let take_mb: i64 = if req_mb < avail_mb { req_mb } else { avail_mb }
+            if !req.simulate && take_mb > 0i64 {
+                w.machines[mi].fluid_mb -= take_mb.to_i32()
                 if w.machines[mi].fluid_mb == 0i32 { w.machines[mi].fluid_kind = .None }
             }
-            let _ = marrow.port_io_reply_amount(take)
-            return !req.simulate && take > 0i64
+            let _ = marrow.port_io_reply_amount(resource.mb_to_units_sat(take_mb))
+            return !req.simulate && take_mb > 0i64
         }
         let _ = marrow.port_io_reply_amount(0i64)
         return false
