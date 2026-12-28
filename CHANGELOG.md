@@ -2,6 +2,15 @@
 
 All notable changes to the unofficial Marrow port of Just Dire Things are documented here.
 
+## 2026-12-28 v0.0.3
+
+### Highlights
+
+- Fluids are counted correctly when they move between this mod and other mods. Before, amounts could be off by a factor of 81. ([#8](https://github.com/MarrowMC/justdirethings/pull/8))
+- The Player Accessor uses the side that the other mod asks for. ([#8](https://github.com/MarrowMC/justdirethings/pull/8))
+
+**Full Changelog**: https://github.com/MarrowMC/justdirethings/compare/v0.0.2...v0.0.3
+
 ## 2026-12-26 v0.0.2
 
 ### Highlights

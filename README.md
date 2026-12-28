@@ -6,7 +6,7 @@ This project is not made by, endorsed by, or affiliated with Direwolf20, Direwol
 
 ![Just Dire Things on standalone Marrow](docs/cover.webp)
 
-## Features (`v0.0.2`)
+## Features (`v0.0.3`)
 
 - **Full content set:** 68 blocks, 11 unified `26.4.1` flowing fluids (including 32-frame animated rainbow Polymorphic Fluid), 186 items in the `Just Dire Things` creative tab (native `26.4.1` armor trims, 4 `SmithingTemplateItem`s, `custom_model_data` active/fullness/tint models, and 11 buckets), all 8 entities, 4 sound events (including looping `paradox_ambient`), 2 keybinds (`V` toggle tool, unbound Tool Settings UI), 371 recipes (218 vanilla + 151 `ability` and 2 `paxel` `marrow:custom_smithing`), 15 `goospread` and 6 `fluiddrop` recipes, 57 loot tables, bundled `c:*` tags, and 6 locales (`en_us`, `ja_jp`, `pt_br`, `ru_ru`, `uk_ua`, `zh_cn`).
 - **Goo, soil, and time crystals:** `gooblock_tier1..4` revival, all 15 `goospread` recipes (`1x/2x/5x/10x`) with a 12-stage `goopatternblock` 3D overlay; `goosoil_tier1..4` hydration, growth boost, and `roll_block_loot` auto-harvest into bound inventories (T3/T4); `time_crystal_budding_block` dimension-attuned stages (`0..3`) and cluster growth.
