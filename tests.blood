@@ -856,3 +856,139 @@ test "test_entity_preview_mcp1_and_64k_snbt_roundtrip" {
         assert is_creature_catcher_denied(full_hash("minecraft:spawner_minecart"))
     }
 }
+
+priv fn jdt_mk_port_req(op: u8, x: i32, dom: u64, rh: u64, amt: i64, sim_run: bool, qf: u8) -> marrow.PortIoRequest {
+    marrow.PortIoRequest {
+        op, face: mesh.FACE_NONE, simulate: sim_run, query_face: qf,
+        dim: 0i32, x, y: 64i32, z: 2i32, domain: dom,
+        resource_hash: rh, meta_id: 0u32, slot_start: marrow.PORT_IO_SLOT_ANY, amount: amt,
+    }
+}
+
+test "test_issue_7_portbus_fluid_units_xp_and_player_accessor_query_face" {
+    let sim = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    marrow.sim_set_chunk_loaded(sim, 0i32, 0i32, 0i32, true)
+    let _ = marrow.sim_add_player(sim, 1u32, 0i32, marrow.Vec3d { x: 0.5f64, y: 64.0f64, z: 0.5f64 })
+    provide { marrow.SimHost(sim) } {
+        let cfg: JdtConfig = JdtConfig.default()
+        let w: JdtWorld = JdtWorld.new()
+        let eps: Vec<JdtPortEp> = Vec.new<JdtPortEp>()
+
+        let fp_pos: BlockCoord = BlockCoord.new(0i32, 2i32, 64i32, 2i32)
+        let xp_pos: BlockCoord = BlockCoord.new(0i32, 3i32, 64i32, 2i32)
+        let pa_pos: BlockCoord = BlockCoord.new(0i32, 4i32, 64i32, 2i32)
+        let fp: MachineNode = MachineNode.new(fp_pos, .FluidPlacerT1, DIR_UP, 0u64, 0u64)
+        let xpm: MachineNode = MachineNode.new(xp_pos, .ExperienceHolder, DIR_UP, 0u64, 0u64)
+        portbus_publish_machine(mut eps, fp, cfg)
+        portbus_publish_machine(mut eps, xpm, cfg)
+        w.machines.push(move fp)
+        w.machines.push(move xpm)
+
+        let cap_mb: i64 = cfg.machine_max_mb(.FluidPlacerT1).to_i64()
+        assert cap_mb > 10i64
+        let cap_u: i64 = resource.mb_to_units_sat(cap_mb)
+        let .Some(fp_pv) = marrow.sim_port_get(sim, marrow.port_endpoint_key(0i32, 2i32, 64i32, 2i32, mesh.FACE_NONE, marrow.PORT_DOMAIN_FLUID)) else { assert false; return }
+        assert fp_pv.capacity == cap_u
+
+        let time_h: u64 = full_hash(fluid_registry_id(.Time))
+
+
+        // 1. Fluid machine: < 81 droplets rejected, 100 -> 81 (1 mB, 19 conserved), simulate, i64.MAX overflow-safe.
+        let r_q0 = jdt_mk_port_req(marrow.PORT_IO_OP_QUERY, 2i32, marrow.PORT_DOMAIN_FLUID, 0u64, 1i64, false, DIR_UP)
+        marrow.sim_set_port_io_request(sim, .Some(r_q0))
+        assert !handle_port_io(r_q0, mut w, cfg)
+        let .Some(rep_q0) = marrow.sim_take_port_io_reply(sim) else { assert false; return }
+        assert rep_q0.slots.len() == 1u64 && rep_q0.slots[0u64].amount == 0i64 && rep_q0.slots[0u64].capacity == cap_u
+
+        let r_sub = jdt_mk_port_req(marrow.PORT_IO_OP_INSERT, 2i32, marrow.PORT_DOMAIN_FLUID, time_h, 80i64, false, DIR_UP)
+        marrow.sim_set_port_io_request(sim, .Some(r_sub))
+        assert !handle_port_io(r_sub, mut w, cfg)
+        assert marrow.sim_take_port_io_reply(sim).get()?.amount_or_total == 0i64
+        assert w.machines[0u64].fluid_mb == 0i32
+
+        let r_sim = jdt_mk_port_req(marrow.PORT_IO_OP_INSERT, 2i32, marrow.PORT_DOMAIN_FLUID, time_h, 100i64, true, DIR_UP)
+        marrow.sim_set_port_io_request(sim, .Some(r_sim))
+        assert !handle_port_io(r_sim, mut w, cfg)
+        assert marrow.sim_take_port_io_reply(sim).get()?.amount_or_total == 81i64
+        assert w.machines[0u64].fluid_mb == 0i32
+
+        let r_in1 = jdt_mk_port_req(marrow.PORT_IO_OP_INSERT, 2i32, marrow.PORT_DOMAIN_FLUID, time_h, 100i64, false, DIR_UP)
+        marrow.sim_set_port_io_request(sim, .Some(r_in1))
+        assert handle_port_io(r_in1, mut w, cfg)
+        assert marrow.sim_take_port_io_reply(sim).get()?.amount_or_total == 81i64
+        assert w.machines[0u64].fluid_mb == 1i32
+
+        let r_max = jdt_mk_port_req(marrow.PORT_IO_OP_INSERT, 2i32, marrow.PORT_DOMAIN_FLUID, time_h, std.i64.MAX, false, DIR_UP)
+        marrow.sim_set_port_io_request(sim, .Some(r_max))
+        assert handle_port_io(r_max, mut w, cfg)
+        assert marrow.sim_take_port_io_reply(sim).get()?.amount_or_total == (cap_mb - 1i64) * 81i64
+        assert w.machines[0u64].fluid_mb.to_i64() == cap_mb
+
+        let r_ex_sub = jdt_mk_port_req(marrow.PORT_IO_OP_EXTRACT, 2i32, marrow.PORT_DOMAIN_FLUID, time_h, 80i64, false, DIR_UP)
+        marrow.sim_set_port_io_request(sim, .Some(r_ex_sub))
+        assert !handle_port_io(r_ex_sub, mut w, cfg)
+        assert marrow.sim_take_port_io_reply(sim).get()?.amount_or_total == 0i64
+
+        let r_ex2 = jdt_mk_port_req(marrow.PORT_IO_OP_EXTRACT, 2i32, marrow.PORT_DOMAIN_FLUID, time_h, 200i64, false, DIR_UP)
+        marrow.sim_set_port_io_request(sim, .Some(r_ex2))
+        assert handle_port_io(r_ex2, mut w, cfg)
+        assert marrow.sim_take_port_io_reply(sim).get()?.amount_or_total == 162i64
+        assert w.machines[0u64].fluid_mb.to_i64() == cap_mb - 2i64
+
+        let r_ex_all = jdt_mk_port_req(marrow.PORT_IO_OP_EXTRACT, 2i32, marrow.PORT_DOMAIN_FLUID, 0u64, std.i64.MAX, false, DIR_UP)
+        marrow.sim_set_port_io_request(sim, .Some(r_ex_all))
+        assert handle_port_io(r_ex_all, mut w, cfg)
+        assert marrow.sim_take_port_io_reply(sim).get()?.amount_or_total == (cap_mb - 2i64) * 81i64
+        assert w.machines[0u64].fluid_mb == 0i32 && w.machines[0u64].fluid_kind == .None
+
+        // 2. ExperienceHolder: 1 XP = 20 mB = 1,620 canonical units; exact conservation & overflow safety.
+        let xp_h: u64 = full_hash(fluid_registry_id(.Xp))
+        let xp_max_u: i64 = resource.mb_to_units_sat(0x7FFF_FFFFi64 * MB_PER_XP.to_i64())
+        let .Some(xp_pv) = marrow.sim_port_get(sim, marrow.port_endpoint_key(0i32, 3i32, 64i32, 2i32, mesh.FACE_NONE, marrow.PORT_DOMAIN_FLUID)) else { assert false; return }
+        assert xp_pv.capacity == xp_max_u
+
+        let rx_low = jdt_mk_port_req(marrow.PORT_IO_OP_INSERT, 3i32, marrow.PORT_DOMAIN_FLUID, xp_h, 1619i64, false, DIR_UP)
+        marrow.sim_set_port_io_request(sim, .Some(rx_low))
+        assert !handle_port_io(rx_low, mut w, cfg)
+        assert marrow.sim_take_port_io_reply(sim).get()?.amount_or_total == 0i64
+
+        let rx_one = jdt_mk_port_req(marrow.PORT_IO_OP_INSERT, 3i32, marrow.PORT_DOMAIN_FLUID, xp_h, 1700i64, false, DIR_UP)
+        marrow.sim_set_port_io_request(sim, .Some(rx_one))
+        assert handle_port_io(rx_one, mut w, cfg)
+        assert marrow.sim_take_port_io_reply(sim).get()?.amount_or_total == 1620i64
+        assert w.machines[1u64].exp == 1i32
+
+        let rx_q = jdt_mk_port_req(marrow.PORT_IO_OP_QUERY, 3i32, marrow.PORT_DOMAIN_FLUID, 0u64, 1i64, false, DIR_UP)
+        marrow.sim_set_port_io_request(sim, .Some(rx_q))
+        assert !handle_port_io(rx_q, mut w, cfg)
+        let .Some(rep_xq) = marrow.sim_take_port_io_reply(sim) else { assert false; return }
+        assert rep_xq.slots[0u64].amount == 1620i64 && rep_xq.slots[0u64].capacity == xp_max_u
+
+        let rx_ex = jdt_mk_port_req(marrow.PORT_IO_OP_EXTRACT, 3i32, marrow.PORT_DOMAIN_FLUID, xp_h, 1700i64, false, DIR_UP)
+        marrow.sim_set_port_io_request(sim, .Some(rx_ex))
+        assert handle_port_io(rx_ex, mut w, cfg)
+        assert marrow.sim_take_port_io_reply(sim).get()?.amount_or_total == 1620i64
+        assert w.machines[1u64].exp == 0i32
+
+        let rx_max = jdt_mk_port_req(marrow.PORT_IO_OP_INSERT, 3i32, marrow.PORT_DOMAIN_FLUID, xp_h, std.i64.MAX, true, DIR_UP)
+        marrow.sim_set_port_io_request(sim, .Some(rx_max))
+        assert !handle_port_io(rx_max, mut w, cfg)
+        assert marrow.sim_take_port_io_reply(sim).get()?.amount_or_total == xp_max_u
+
+        // 3. PlayerAccessor: registered on FACE_NONE, routes via req.query_face (0=main 36, 1=armor 4, 4=offhand 1).
+        let (uhi, ulo): (u64, u64) = marrow.WorldRead.player_uuid(1u32).get()?
+        assert uhi != 0u64 || ulo != 0u64
+        let pa: MachineNode = MachineNode.new(pa_pos, .PlayerAccessor, DIR_UP, uhi, ulo)
+        w.machines.push(move pa)
+        let faces: [(u8, i64); 3] = [(0u8, 36i64), (1u8, 4i64), (4u8, 1i64)]
+        for (qf, want_total) in faces {
+            let rp = jdt_mk_port_req(marrow.PORT_IO_OP_QUERY, 4i32, marrow.PORT_DOMAIN_ITEM, 0u64, 64i64, false, qf)
+            rp.slot_start = 0u32
+            marrow.sim_set_port_io_request(sim, .Some(rp))
+            assert !handle_port_io(rp, mut w, cfg)
+            let .Some(rep_p) = marrow.sim_take_port_io_reply(sim) else { assert false; return }
+            assert rep_p.amount_or_total == want_total
+        }
+    }
+}
