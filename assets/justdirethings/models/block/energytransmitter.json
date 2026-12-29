@@ -58,16 +58,6 @@
           ],
           "texture": "#0"
         },
-        "up": {
-          "uv": [
-            0,
-            0,
-            4,
-            4
-          ],
-          "texture": "#missing",
-          "cullface": "up"
-        },
         "down": {
           "uv": [
             0,
@@ -542,16 +532,6 @@
             3
           ],
           "texture": "#0"
-        },
-        "down": {
-          "uv": [
-            0,
-            0,
-            2,
-            2
-          ],
-          "texture": "#missing",
-          "cullface": "down"
         }
       }
     },
@@ -620,16 +600,6 @@
             3
           ],
           "texture": "#0"
-        },
-        "down": {
-          "uv": [
-            0,
-            0,
-            1,
-            1
-          ],
-          "texture": "#missing",
-          "cullface": "down"
         }
       }
     }
