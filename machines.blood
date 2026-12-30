@@ -1068,7 +1068,7 @@ pub fn tick_one_machine(mut w: JdtWorld, mi: u64, cfg: JdtConfig, now_tick: u64)
                             let dy: i32 = if tp.y > pos.y { tp.y - pos.y } else { pos.y - tp.y }
                             let dz: i32 = if tp.z > pos.z { tp.z - pos.z } else { pos.z - tp.z }
                             let dist: i32 = dx + dy + dz
-                            let loss_bps: i64 = clamp_i64(dist.to_i64() * cfg.energy_tx_loss_bps.to_i64(), 0i64, 9500i64)
+                            let loss_bps: i64 = clamp_i64(dist.to_i64() * cfg.energy_tx_loss_bps.to_i64(), 0i64, 10000i64)
                             let avail: i32 = if w.machines[mi].energy < rate { w.machines[mi].energy } else { rate }
                             let gross: i32 = if avail < space { avail } else { space }
                             let net: i32 = ((gross.to_i64() * (10000i64 - loss_bps)) / 10000i64).to_i32()

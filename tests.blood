@@ -992,3 +992,43 @@ test "test_issue_7_portbus_fluid_units_xp_and_player_accessor_query_face" {
         }
     }
 }
+
+test "test_issue_13_energy_transmitter_loss_caps_at_100_percent" {
+    let sim = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    marrow.sim_set_chunk_loaded(sim, 0i32, 0i32, 0i32, true)
+    provide { marrow.SimHost(sim) } {
+        // 98% loss (dist 2 * 4900 bps) delivers 2% (20 of 1000 FE), not the old 5% floor (50 FE).
+        let cfg98: JdtConfig = JdtConfig.default()
+        cfg98.energy_tx_loss_bps = 4900i32
+        cfg98.energy_tx_rf_per_tick = 1000i32
+        let w1: JdtWorld = JdtWorld.new()
+        let tx1: MachineNode = MachineNode.new(BlockCoord.new(0i32, 0i32, 64i32, 0i32), .EnergyTransmitter, DIR_DOWN, 0u64, 0u64)
+        tx1.energy = 1000i32
+        let brk1: MachineNode = MachineNode.new(BlockCoord.new(0i32, 2i32, 64i32, 0i32), .BlockBreakerT2, DIR_NORTH, 0u64, 0u64)
+        w1.machines.push(move tx1)
+        w1.machines.push(move brk1)
+        assert tick_one_machine(mut w1, 0u64, cfg98, 1u64)
+        assert w1.machines[1u64].energy == 20i32
+        assert w1.machines[0u64].energy == 0i32
+
+        // 100% loss (dist 2 * 5000 bps) and >100% loss (dist 2 * 7500 bps) deliver 0 FE.
+        let cfg100: JdtConfig = JdtConfig.default()
+        cfg100.energy_tx_loss_bps = 5000i32
+        cfg100.energy_tx_rf_per_tick = 1000i32
+        let w2: JdtWorld = JdtWorld.new()
+        let tx2: MachineNode = MachineNode.new(BlockCoord.new(0i32, 0i32, 64i32, 0i32), .EnergyTransmitter, DIR_DOWN, 0u64, 0u64)
+        tx2.energy = 1000i32
+        let brk2: MachineNode = MachineNode.new(BlockCoord.new(0i32, 2i32, 64i32, 0i32), .BlockBreakerT2, DIR_NORTH, 0u64, 0u64)
+        w2.machines.push(move tx2)
+        w2.machines.push(move brk2)
+        assert !tick_one_machine(mut w2, 0u64, cfg100, 1u64)
+        assert w2.machines[1u64].energy == 0i32
+        assert w2.machines[0u64].energy == 1000i32
+
+        cfg100.energy_tx_loss_bps = 7500i32
+        assert !tick_one_machine(mut w2, 0u64, cfg100, 2u64)
+        assert w2.machines[1u64].energy == 0i32
+        assert w2.machines[0u64].energy == 1000i32
+    }
+}
