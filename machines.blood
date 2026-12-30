@@ -1050,7 +1050,7 @@ pub fn tick_one_machine(mut w: JdtWorld, mi: u64, cfg: JdtConfig, now_tick: u64)
         let can_run: bool = eval_redstone_gate(w.machines[mi].rs_mode, powered, mut prev, mut pq)
         w.machines[mi].rs_prev_powered = prev
         w.machines[mi].rs_pulse_queued = pq
-        if can_run && w.machines[mi].energy > 0i32 {
+        if can_run {
             let (lo, hi): (BlockCoord, BlockCoord) = w.machines[mi].area.bounds(pos)
             let rate: i32 = cfg.energy_tx_rf_per_tick
             let ti: u64 = 0u64
@@ -1084,6 +1084,9 @@ pub fn tick_one_machine(mut w: JdtWorld, mi: u64, cfg: JdtConfig, now_tick: u64)
                     }
                 }
                 ti += 1u64
+            }
+            if balance_energy_transmitters(mut w, mi, pos, lo, hi, now_tick) {
+                dirty = true
             }
         }
         return dirty
@@ -2571,4 +2574,70 @@ pub fn apply_inv_holder_action(mut m: MachineNode, pid: u32, mode: u8) -> bool n
         i += 1u64
     }
     changed
+}
+priv fn tx_in_balance_group(w: JdtWorld, mi: u64, ti: u64, pos: BlockCoord, lo: BlockCoord, hi: BlockCoord) -> bool {
+    if ti == mi { return true }
+    if w.machines[ti].kind != .EnergyTransmitter { return false }
+    let tp: BlockCoord = w.machines[ti].pos
+    tp.dim == pos.dim && tp.x >= lo.x && tp.x <= hi.x && tp.y >= lo.y && tp.y <= hi.y && tp.z >= lo.z && tp.z <= hi.z
+}
+
+/// Losslessly balances stored FE across `mi` and all other `EnergyTransmitter` nodes inside
+/// `lo..=hi`, matching upstream `EnergyTransmitterBE.balanceEnergy`. Uses `i64` summation to avoid
+/// `i32` overflow, writes energy directly with no recursion, and returns `false` when already
+/// within 1 FE across the group.
+priv fn balance_energy_transmitters(
+    mut w: JdtWorld,
+    mi: u64,
+    pos: BlockCoord,
+    lo: BlockCoord,
+    hi: BlockCoord,
+    now_tick: u64,
+) -> bool {
+    let count: u64 = 0u64
+    let total: i64 = 0i64
+    let ti: u64 = 0u64
+    while ti < w.machines.len() {
+        if tx_in_balance_group(w, mi, ti, pos, lo, hi) {
+            total += w.machines[ti].energy.to_i64()
+            count += 1u64
+        }
+        ti += 1u64
+    }
+    if count <= 1u64 || total <= 0i64 { return false }
+
+    let count_i64: i64 = count.to_i64()
+    let avg: i32 = (total / count_i64).to_i32()
+    let rem: u64 = (total % count_i64).to_u64()
+    let max_e: i32 = if rem > 0u64 { avg + 1i32 } else { avg }
+
+    let balanced: bool = true
+    ti = 0u64
+    while ti < w.machines.len() {
+        if tx_in_balance_group(w, mi, ti, pos, lo, hi) {
+            let e: i32 = w.machines[ti].energy
+            if e != avg && e != max_e {
+                balanced = false
+                break
+            }
+        }
+        ti += 1u64
+    }
+    if balanced { return false }
+
+    let show_fx: bool = w.machines[mi].show_particles
+    let seen: u64 = 0u64
+    ti = 0u64
+    while ti < w.machines.len() {
+        if tx_in_balance_group(w, mi, ti, pos, lo, hi) {
+            w.machines[ti].energy = if seen < rem { avg + 1i32 } else { avg }
+            if ti != mi && show_fx && w.beams.len() < 64u64 {
+                let tp: BlockCoord = w.machines[ti].pos
+                w.beams.push(EnergyBeamFx { from: pos, to: tp, until_tick: now_tick + 12u64 })
+            }
+            seen += 1u64
+        }
+        ti += 1u64
+    }
+    true
 }
