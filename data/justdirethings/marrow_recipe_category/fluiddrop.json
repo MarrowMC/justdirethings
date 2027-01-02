@@ -1,0 +1,13 @@
+{
+  "id": "justdirethings:fluiddrop",
+  "title_key": "justdirethings.fluiddroprecipe.title",
+  "title": "Fluid Drop Recipes",
+  "icon": "justdirethings:polymorphic_fluid_bucket",
+  "workstations": [
+    "justdirethings:polymorphic_fluid_bucket",
+    "justdirethings:polymorphic_catalyst",
+    "justdirethings:portal_fluid_catalyst"
+  ],
+  "layout": "fluid_processing",
+  "sort_order": 20
+}

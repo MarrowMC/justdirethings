@@ -1,0 +1,19 @@
+{
+  "type": "justdirethings:fluiddrop",
+  "inputs": [
+    {
+      "fluid": "justdirethings:refined_t3_fluid_source",
+      "amount": 1000
+    },
+    {
+      "item": "justdirethings:coal_t4",
+      "count": 1
+    }
+  ],
+  "outputs": [
+    {
+      "fluid": "justdirethings:unrefined_t4_fluid_source",
+      "amount": 1000
+    }
+  ]
+}

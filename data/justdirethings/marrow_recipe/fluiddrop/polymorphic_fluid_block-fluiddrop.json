@@ -1,0 +1,19 @@
+{
+  "type": "justdirethings:fluiddrop",
+  "inputs": [
+    {
+      "fluid": "minecraft:water",
+      "amount": 1000
+    },
+    {
+      "item": "justdirethings:polymorphic_catalyst",
+      "count": 1
+    }
+  ],
+  "outputs": [
+    {
+      "fluid": "justdirethings:polymorphic_fluid_source",
+      "amount": 1000
+    }
+  ]
+}
