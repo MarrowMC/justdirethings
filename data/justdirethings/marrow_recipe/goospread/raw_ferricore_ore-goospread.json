@@ -1,0 +1,35 @@
+{
+  "type": "justdirethings:goospread",
+  "duration_ticks": 2400,
+  "tier_requirement": 1,
+  "inputs": [
+    {
+      "item": "minecraft:iron_block",
+      "count": 1
+    },
+    {
+      "count": 1,
+      "catalyst": true,
+      "alternatives": [
+        {
+          "item": "justdirethings:gooblock_tier1"
+        },
+        {
+          "item": "justdirethings:gooblock_tier2"
+        },
+        {
+          "item": "justdirethings:gooblock_tier3"
+        },
+        {
+          "item": "justdirethings:gooblock_tier4"
+        }
+      ]
+    }
+  ],
+  "outputs": [
+    {
+      "item": "justdirethings:raw_ferricore_ore",
+      "count": 1
+    }
+  ]
+}

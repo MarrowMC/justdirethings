@@ -1,0 +1,19 @@
+{
+  "type": "justdirethings:fluiddrop",
+  "inputs": [
+    {
+      "fluid": "justdirethings:polymorphic_fluid_source",
+      "amount": 1000
+    },
+    {
+      "item": "justdirethings:portal_fluid_catalyst",
+      "count": 1
+    }
+  ],
+  "outputs": [
+    {
+      "fluid": "justdirethings:unstable_portal_fluid_source",
+      "amount": 1000
+    }
+  ]
+}

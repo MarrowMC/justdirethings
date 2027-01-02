@@ -1,0 +1,29 @@
+{
+  "type": "justdirethings:goospread",
+  "duration_ticks": 2400,
+  "tier_requirement": 3,
+  "inputs": [
+    {
+      "fluid": "justdirethings:unstable_portal_fluid_source",
+      "amount": 1000
+    },
+    {
+      "count": 1,
+      "catalyst": true,
+      "alternatives": [
+        {
+          "item": "justdirethings:gooblock_tier3"
+        },
+        {
+          "item": "justdirethings:gooblock_tier4"
+        }
+      ]
+    }
+  ],
+  "outputs": [
+    {
+      "fluid": "justdirethings:portal_fluid_source",
+      "amount": 1000
+    }
+  ]
+}

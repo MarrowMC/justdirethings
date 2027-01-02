@@ -5,7 +5,7 @@ Mod {
     name: "Just Dire Things (Unofficial Marrow Port)"
     version: "0.0.3"
     side: .Both
-    sdk: "^0.3.10"
+    sdk: "^0.3.33"
     mc: ["26.4.1"]
     license: "MIT"
     description: "Tiered goo progression, 11 custom fluids, T1 and T2 automation machines, wireless energy, generators, portals, wands, canisters, and upgradeable Ferricore, Blazegold, Celestigem, and Eclipse Alloy gear. Unofficial Marrow port of Just Dire Things."

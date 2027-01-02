@@ -1,0 +1,22 @@
+{
+  "type": "justdirethings:goospread",
+  "duration_ticks": 4800,
+  "tier_requirement": 4,
+  "inputs": [
+    {
+      "item": "justdirethings:time_crystal_block",
+      "count": 1
+    },
+    {
+      "item": "justdirethings:gooblock_tier4",
+      "count": 1,
+      "catalyst": true
+    }
+  ],
+  "outputs": [
+    {
+      "item": "justdirethings:time_crystal_budding_block",
+      "count": 1
+    }
+  ]
+}
